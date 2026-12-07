@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/telemetry"
 	"log/slog"
 	"net/http"
 	"os"
@@ -31,7 +32,7 @@ import (
 )
 
 func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	logger := slog.New(telemetry.LogHandler{Handler: slog.NewJSONHandler(os.Stdout, nil)})
 	slog.SetDefault(logger)
 	if err := run(logger); err != nil {
 		logger.Error("fatal", "err", err)
@@ -49,6 +50,18 @@ func run(logger *slog.Logger) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	shutdownTelemetry, err := telemetry.Setup(ctx, "screenshot-api")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		fctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := shutdownTelemetry(fctx); err != nil {
+			logger.Warn("telemetry flush", "err", err)
+		}
+	}()
 
 	poolCfg, err := pgxpool.ParseConfig(cfg.DatabaseURL)
 	if err != nil {

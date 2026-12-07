@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/async"
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/telemetry"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -101,7 +102,7 @@ func NewAPI(d Deps) *API {
 	mux.HandleFunc("POST /v1/take", s.logged(s.takePOST))
 	mux.HandleFunc("GET /v1/usage", s.getUsage)
 	mux.HandleFunc("GET /v1/jobs/{id}", s.getJob)
-	return &API{s: s, Handler: mux}
+	return &API{s: s, Handler: telemetry.Middleware(mux)}
 }
 
 func newRequestID() string {

@@ -16,6 +16,9 @@ import (
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/options"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/signing"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/storage"
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/telemetry"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 var extensions = map[string]string{"png": "png", "jpeg": "jpg", "webp": "webp", "pdf": "pdf"}
@@ -102,10 +105,14 @@ func (s *server) take(w http.ResponseWriter, r *http.Request, parse func() (opti
 	reqID := newRequestID()
 	log := slog.With("request_id", reqID)
 
+	ctx := r.Context()
+	_, authSpan := telemetry.Start(ctx, "auth")
 	key, ok := s.authenticate(w, r, reqID, log)
+	authSpan.End()
 	if !ok {
 		return
 	}
+	trace.SpanFromContext(ctx).SetAttributes(attribute.String("request_id", reqID), attribute.String("user_id", key.UserID))
 	entry := note(w)
 	entry.UserID, entry.APIKeyID = key.UserID, key.ID
 	if s.Limits != nil {
@@ -124,7 +131,9 @@ func (s *server) take(w http.ResponseWriter, r *http.Request, parse func() (opti
 			return
 		}
 	}
+	_, valSpan := telemetry.Start(ctx, "validate")
 	opts, err := parse()
+	valSpan.End()
 	var ve *options.ValidationError
 	if errors.As(err, &ve) {
 		writeError(w, reqID, "invalid_options", "One or more options are invalid.", ve.Details)
@@ -162,7 +171,7 @@ func (s *server) take(w http.ResponseWriter, r *http.Request, parse func() (opti
 		return
 	}
 	objectKey := objectKeyFor(key.UserID, cacheKey, opts)
-	log = log.With("user_id", key.UserID, "engine", opts.String("engine"), "cache_key", cacheKey)
+	log = log.With("trace_id", trace.SpanContextFromContext(ctx).TraceID().String(), "user_id", key.UserID, "engine", opts.String("engine"), "cache_key", cacheKey)
 
 	if opts.Bool("async") {
 		s.accept(w, reqID, key, opts, log)
@@ -177,7 +186,7 @@ func (s *server) take(w http.ResponseWriter, r *http.Request, parse func() (opti
 		defer release()
 	}
 
-	out, err := s.render(r.Context(), key, opts, cacheKey, objectKey)
+	out, err := s.render(ctx, key, opts, cacheKey, objectKey)
 	if err != nil {
 		s.record(r.Context(), key, limits.Failure)
 		var re *jobs.RenderError
@@ -198,7 +207,9 @@ func (s *server) take(w http.ResponseWriter, r *http.Request, parse func() (opti
 	entry.CacheHit, entry.Bytes, entry.ObjectKey = out.cached, out.size, out.key
 	var copied *stored
 	if target != nil {
-		dst, err := s.copyToTarget(r.Context(), *target, opts, cacheKey, out)
+		cctx, copySpan := telemetry.Start(ctx, "storage.copy")
+		dst, err := s.copyToTarget(cctx, *target, opts, cacheKey, out)
+		copySpan.End()
 		if err != nil {
 			log.Error("storage upload", "err", err)
 			writeError(w, reqID, "storage_upload_failed", "The render could not be copied to your storage target.", nil)
@@ -207,7 +218,9 @@ func (s *server) take(w http.ResponseWriter, r *http.Request, parse func() (opti
 		copied = &dst
 	}
 	log.Info("take", "cache_hit", out.cached, "bytes", out.size)
+	_, respSpan := telemetry.Start(ctx, "respond")
 	s.respond(w, r, reqID, opts.String("response_type"), out, copied)
+	respSpan.End()
 }
 
 func objectKeyFor(userID, cacheKey string, opts options.Options) string {
@@ -230,22 +243,29 @@ func (s *server) render(ctx context.Context, key auth.Key, opts options.Options,
 		ttl = time.Duration(requested) * time.Second
 	}
 	if opts.Bool("cache") {
-		info, err := s.Store.Head(ctx, objectKey)
+		lctx, lookup := telemetry.Start(ctx, "cache.lookup")
+		info, err := s.Store.Head(lctx, objectKey)
+		lookup.End()
 		switch {
 		case err == nil && requested > 0 && s.Now().Before(info.CreatedAt.Add(ttl)),
 			err == nil && requested == 0 && info.Fresh(s.Now(), s.CacheTTL):
+			telemetry.RecordCache(ctx, true)
 			return rendered{key: objectKey, cached: true, size: info.Size, mime: info.ContentType}, nil
 		case err != nil && !errors.Is(err, storage.ErrNotFound):
 			return rendered{}, err
 		}
 	}
 
+	telemetry.RecordCache(ctx, false)
 	led := false
+	fctx, flightSpan := telemetry.Start(ctx, "render", attribute.String("engine", opts.String("engine")))
+	defer flightSpan.End()
 	v, err, _ := s.flight.Do(objectKey, func() (any, error) {
 		led = true
+		began := time.Now()
 		timeout := time.Duration(opts.Float("timeout") * float64(time.Second))
 		// Detached from the first caller: if it disconnects, the others still need the render.
-		jctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout+5*time.Second)
+		jctx, cancel := context.WithTimeout(context.WithoutCancel(fctx), timeout+5*time.Second)
 		defer cancel()
 		res, err := s.Jobs.Submit(jctx, jobs.Job{
 			ID:         newRequestID(),
@@ -257,14 +277,17 @@ func (s *server) render(ctx context.Context, key auth.Key, opts options.Options,
 			Deadline:   s.Now().Add(timeout),
 		})
 		if err != nil {
+			telemetry.RecordRender(ctx, opts.String("engine"), "error", time.Since(began))
 			return nil, err
 		}
+		telemetry.RecordRender(ctx, opts.String("engine"), "ok", time.Since(began))
 		return rendered{key: res.Key, size: res.Size, mime: res.Mime, timings: res.Timings}, nil
 	})
 	if err != nil {
 		return rendered{}, err
 	}
 	out := v.(rendered)
+	flightSpan.SetAttributes(attribute.Bool("shared", !led))
 	out.cached = !led // singleflight's shared flag is also true for the leader, so track leadership ourselves
 	return out, nil
 }
