@@ -11,7 +11,7 @@ for (const file of ['../../.env.local', '../../.env']) {
 
 const nextConfig: NextConfig = {
   // Workspace packages export TypeScript source; Next compiles them.
-  transpilePackages: ['@repo/schema', '@repo/ui', '@repo/db'],
+  transpilePackages: ['@repo/schema', '@repo/ui', '@repo/db', '@repo/sdk-node'],
 };
 
 export default nextConfig;
