@@ -4,7 +4,7 @@ Last updated: 2026-12-07. Read this, then `CLAUDE.md` and the relevant `docs/PRD
 
 ## Where things stand
 
-Phases 0–5 are done (see the per-phase sections below; later sections are newer). Next up is Phase 6 (SDKs, MCP) and Phase 7 (observability).
+Phases 0–6 are done (see the per-phase sections below; later sections are newer). Next up is Phase 7 (observability and polish).
 
 | Item | State | Where |
 | --- | --- | --- |
@@ -209,3 +209,15 @@ Phase 4 is complete (done-criteria: 20 concurrent identical requests = 1 render;
 - Verified with Playwright against local Postgres, fake S3, real worker/Chrome and the Go API: login, create key, render, copy-able curl snippet, signed URL fetch (200 image/png), request visible in the log. `next build` passes.
 - Env for the web app: `DATABASE_URL`, `BETTER_AUTH_SECRET`, `ENCRYPTION_KEY` (same value as the API's), `PUBLIC_API_URL`, `PUBLIC_APP_URL`.
 - Not done: "test connection" button for storage targets (needs an API endpoint to probe the bucket), per-key last-used (the API doesn't write `last_used_at` yet), Playwright e2e in CI, a real obscura engine for the compare view (it will show the API's error until Obscura is wired), OpenAPI download link on `/docs`.
+
+## Phase 6 progress (SDKs and MCP)
+
+- [x] Node SDK (`packages/sdk-node`): `ScreenshotClient` (`take`, `takeJson`, `takeAsync`, `getJob`, `generateSignedUrl`), `ScreenshotError`, `verifyWebhook`, `signQuery`. Zero runtime deps. The dashboard's signer now re-exports this one. Source-only (no ESM+CJS build yet; the repo is private until publishing).
+- [x] Python SDK (`sdks/python`): sync `Client` and `AsyncClient` with the same surface (`take`, `take_json`, `take_async`, `get_job`, `generate_signed_url`), `verify_webhook`, `ScreenshotError`. Pydantic `RenderOptions` is generated into `models.py` from the JSON Schema (`uv run python scripts/generate_models.py`; the `allOf` cross-field rules are stripped first; a test fails when the file is stale).
+- [x] Signing vectors pass in Go, Node and Python (`testdata/signing-vectors.json`); webhook verification is tested in both SDKs.
+- [x] MCP server (`packages/mcp`): tools `take_screenshot`, `take_element_screenshot`, `render_html`. Each makes one render (JPEG, width capped at 1280 by rendering at that viewport, so no image library is needed) and returns an image block plus the presigned download URL. API errors come back as readable tool errors (e.g. `blocked_destination`).
+  - stdio: `pnpm --filter @repo/mcp start` with `SCREENSHOT_ACCESS_KEY` and `SCREENSHOT_API_URL` set. Claude Code: `claude mcp add screenshot -e SCREENSHOT_ACCESS_KEY=... -e SCREENSHOT_API_URL=http://localhost:8080 -- pnpm --dir <repo>/packages/mcp exec tsx src/bin.ts`.
+  - Streamable HTTP: `pnpm --filter @repo/mcp start --http 8090` serves `/mcp`, stateless, key from `Authorization: Bearer <access key>`.
+  - Deviation from the PRD: HTTP runs as its own small Node process, not under `/mcp` on the Go API host (that would mean a second MCP implementation in Go). Revisit if a single public host matters.
+- Verified: stdio server driven by an MCP client against the real stack (Go API, worker, Chrome): tool list, a real JPEG back (ffd8ff), `169.254.169.254` refused. In-memory and HTTP transport tests in `packages/mcp/src/mcp.test.ts`.
+- Not done: npm/PyPI publishing (PRD says later), ESM+CJS build, Node SDK `takeAsync` polling helper, MCP on the Go API host.
