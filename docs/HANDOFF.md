@@ -40,7 +40,8 @@ Branch `claude/laughing-thompson-n117ee` holds the Spike A and B commits on top 
 ## Phase 1 progress
 
 - [x] 1. `packages/schema`: core options (`url`, `engine`, `format`, `image_quality`, viewport, `device_scale_factor`, `full_page`, `block_ads`, `dark_mode`, `delay`, `timeout`, `response_type`), error codes with HTTP status, `coerceQuery()` for GET strings. `pnpm --filter @repo/schema build` writes `generated/render-options.schema.json` and `error-codes.json` (committed; Go reads them).
-- [ ] 2-4 below.
+- [x] 2. `packages/db`: Drizzle schema for every PRD table (better-auth defaults + product tables), migration `0000`, `src/crypto.ts` (AES-256-GCM, format `v1:<iv>:<tag>:<ct>`, base64; the Go API must implement the same to read `secret_key_enc`), idempotent seed (plans `free`/`pro`, `demo-user`, key `demo_access_key` / `demo_secret_key` on localhost only; non-local DBs need `ENCRYPTION_KEY` and `DEMO_ACCESS_KEY`). Run `pnpm --filter @repo/db migrate && pnpm --filter @repo/db seed`.
+- [ ] 3-4 below.
 
 ## Next: Phase 1 (vertical slice)
 
