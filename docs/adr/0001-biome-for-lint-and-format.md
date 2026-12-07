@@ -13,4 +13,4 @@ Use Biome for lint and format across all TypeScript packages. The preset lives i
 ## Consequences
 
 - One fast binary, no plugin graph, no separate Prettier config. Lint runs in milliseconds, so it is not a Turbo task.
-- We give up `eslint-config-next` and `eslint-plugin-react-hooks`. Next.js 16 no longer runs ESLint during `next build`, and Biome's `useHookAtTopLevel` and `useExhaustiveDependencies` (enabled as errors in the preset) cover the hooks rules. Revisit if StyleX needs its ESLint plugin (`@stylexjs/eslint-plugin`) after Spike A.
+- We give up `eslint-config-next` and `eslint-plugin-react-hooks`. Next.js 16 no longer runs ESLint during `next build`, and Biome's `useHookAtTopLevel` and `useExhaustiveDependencies` (enabled as errors in the preset) cover the hooks rules. Biome also parses Tailwind v4 directives in CSS (`css.parser.tailwindDirectives`).
