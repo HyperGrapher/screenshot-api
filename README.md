@@ -1,6 +1,6 @@
 # Screenshot API
 
-A website screenshot API in the style of ScreenshotOne, built as a production-grade portfolio demo.
+A website screenshot API in the style of ScreenshotOne.
 Send a URL, HTML or Markdown; get a PNG, JPEG, WebP or PDF back, with ads and cookie banners removed.
 
 ```bash
