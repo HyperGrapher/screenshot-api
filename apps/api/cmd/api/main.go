@@ -13,8 +13,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/async"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/auth"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/config"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/db"
@@ -57,6 +59,22 @@ func run(logger *slog.Logger) error {
 	}
 	defer pool.Close()
 	queries := db.New(pool)
+	// assemble builds the cached key view: decrypted secret plus the user's plan.
+	assemble := func(ctx context.Context, id, userID, secretEnc string) (auth.Key, error) {
+		plan, err := queries.GetUserPlan(ctx, userID)
+		if err != nil {
+			return auth.Key{}, err
+		}
+		secret, err := auth.Decrypt(secretEnc, cfg.EncryptionKey)
+		if err != nil {
+			return auth.Key{}, err
+		}
+		return auth.Key{ID: id, UserID: userID, SecretEnc: secretEnc, Secret: secret,
+			Plan: auth.Plan{
+				RatePerMinute: int(plan.RatePerMinute), MonthlyQuota: int(plan.MonthlyQuota), MaxConcurrency: int(plan.MaxConcurrency),
+				PeriodStart: plan.PeriodStart.Time, PeriodEnd: plan.PeriodEnd.Time,
+			}}, nil
+	}
 	keys := auth.NewKeyCache(func(ctx context.Context, accessKey string) (auth.Key, error) {
 		row, err := queries.GetAPIKeyByAccessKey(ctx, accessKey)
 		if errors.Is(err, pgx.ErrNoRows) || (err == nil && row.RevokedAt.Valid) {
@@ -65,20 +83,22 @@ func run(logger *slog.Logger) error {
 		if err != nil {
 			return auth.Key{}, err
 		}
-		plan, err := queries.GetUserPlan(ctx, row.UserID)
-		if err != nil {
-			return auth.Key{}, err
-		}
-		secret, err := auth.Decrypt(row.SecretKeyEnc, cfg.EncryptionKey)
-		if err != nil {
-			return auth.Key{}, err
-		}
-		return auth.Key{ID: row.ID.String(), UserID: row.UserID, SecretEnc: row.SecretKeyEnc, Secret: secret,
-			Plan: auth.Plan{
-				RatePerMinute: int(plan.RatePerMinute), MonthlyQuota: int(plan.MonthlyQuota), MaxConcurrency: int(plan.MaxConcurrency),
-				PeriodStart: plan.PeriodStart.Time, PeriodEnd: plan.PeriodEnd.Time,
-			}}, nil
+		return assemble(ctx, row.ID.String(), row.UserID, row.SecretKeyEnc)
 	}, cfg.KeyCacheTTL)
+	keyByID := func(ctx context.Context, id string) (auth.Key, error) {
+		var u pgtype.UUID
+		if err := u.Scan(id); err != nil || !u.Valid {
+			return auth.Key{}, auth.ErrNotFound
+		}
+		row, err := queries.GetAPIKeyByID(ctx, u)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return auth.Key{}, auth.ErrNotFound
+		}
+		if err != nil {
+			return auth.Key{}, err
+		}
+		return assemble(ctx, row.ID.String(), row.UserID, row.SecretKeyEnc)
+	}
 
 	lim := limits.New(limits.PGStore{Q: queries})
 	flushed := make(chan struct{})
@@ -103,19 +123,19 @@ func run(logger *slog.Logger) error {
 	}
 	defer queue.Close()
 
-	srv := &http.Server{
-		Addr: ":" + cfg.Port,
-		Handler: server.New(server.Deps{
-			Keys: keys, Store: store, Jobs: queue, Limits: lim,
-			Ready: func() bool {
-				pctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-				defer cancel()
-				return queue.Ready() && pool.Ping(pctx) == nil
-			},
-			CacheTTL: cfg.CacheTTL, PresignTTL: cfg.PresignTTL,
-		}),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
+	api := server.NewAPI(server.Deps{
+		Keys: keys, Store: store, Jobs: queue, Limits: lim,
+		Async: async.PGStore{Q: queries}, KeyByID: keyByID,
+		Ready: func() bool {
+			pctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			return queue.Ready() && pool.Ping(pctx) == nil
+		},
+		CacheTTL: cfg.CacheTTL, PresignTTL: cfg.PresignTTL,
+	})
+	api.Resume(ctx) // restart jobs that were queued or running when the API last stopped
+
+	srv := &http.Server{Addr: ":" + cfg.Port, Handler: api, ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		logger.Info("api listening", "addr", srv.Addr)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -128,6 +148,13 @@ func run(logger *slog.Logger) error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	err = srv.Shutdown(shutdownCtx)
+	// Give running async jobs a moment to store their outcome; anything left is resumed on next start.
+	waited := make(chan struct{})
+	go func() { api.Wait(); close(waited) }()
+	select {
+	case <-waited:
+	case <-shutdownCtx.Done():
+	}
 	<-flushed // final usage flush
 	return err
 }

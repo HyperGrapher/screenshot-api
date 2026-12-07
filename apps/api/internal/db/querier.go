@@ -6,13 +6,20 @@ package db
 
 import (
 	"context"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type Querier interface {
 	AddUsage(ctx context.Context, arg AddUsageParams) error
 	GetAPIKeyByAccessKey(ctx context.Context, accessKey string) (GetAPIKeyByAccessKeyRow, error)
+	GetAPIKeyByID(ctx context.Context, id pgtype.UUID) (GetAPIKeyByIDRow, error)
+	GetJob(ctx context.Context, arg GetJobParams) (GetJobRow, error)
 	GetUsageRenders(ctx context.Context, arg GetUsageRendersParams) (int32, error)
 	GetUserPlan(ctx context.Context, userID string) (GetUserPlanRow, error)
+	InsertJob(ctx context.Context, arg InsertJobParams) (InsertJobRow, error)
+	ListUnfinishedJobs(ctx context.Context) ([]ListUnfinishedJobsRow, error)
+	UpdateJob(ctx context.Context, arg UpdateJobParams) error
 }
 
 var _ Querier = (*Queries)(nil)

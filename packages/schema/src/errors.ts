@@ -11,6 +11,7 @@ export const ERROR_STATUS = {
   navigation_failed: 422,
   selector_not_found: 422,
   blocked_destination: 422,
+  job_not_found: 404,
   rate_limited: 429,
   quota_exceeded: 429,
   render_capacity_exceeded: 503,

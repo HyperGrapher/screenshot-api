@@ -6,9 +6,11 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/async"
 	"log/slog"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"golang.org/x/sync/singleflight"
@@ -41,15 +43,36 @@ type Deps struct {
 	Now        func() time.Time
 	// Limits enforces rate limits, concurrency and quota; nil disables them.
 	Limits *limits.Limits
+	// Async stores async jobs; nil disables async=true.
+	Async async.Store
+	// Webhooks delivers job-completion callbacks; nil skips them.
+	Webhooks Notifier
+	// KeyByID resolves a key for resuming jobs after a restart; nil disables resuming.
+	KeyByID func(ctx context.Context, id string) (auth.Key, error)
+}
+
+// Notifier sends the webhook for a finished job, signed with the owning key's secret.
+type Notifier interface {
+	Notify(job async.Job, secret string)
 }
 
 type server struct {
 	Deps
 	flight singleflight.Group
+	bg     sync.WaitGroup // background async jobs
+}
+
+// API is the root handler plus lifecycle hooks for async jobs.
+type API struct {
+	s *server
+	http.Handler
 }
 
 // New returns the API's root handler.
-func New(d Deps) http.Handler {
+func New(d Deps) http.Handler { return NewAPI(d) }
+
+// NewAPI returns the handler with Resume and Wait for async jobs.
+func NewAPI(d Deps) *API {
 	if d.Now == nil {
 		d.Now = time.Now
 	}
@@ -67,7 +90,8 @@ func New(d Deps) http.Handler {
 	})
 	mux.HandleFunc("GET /v1/take", s.takeGET)
 	mux.HandleFunc("POST /v1/take", s.takePOST)
-	return mux
+	mux.HandleFunc("GET /v1/jobs/{id}", s.getJob)
+	return &API{s: s, Handler: mux}
 }
 
 func newRequestID() string {

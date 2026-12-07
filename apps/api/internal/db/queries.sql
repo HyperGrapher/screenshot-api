@@ -21,3 +21,31 @@ ON CONFLICT (user_id, period_start) DO UPDATE SET
   renders = usage_counters.renders + EXCLUDED.renders,
   cache_hits = usage_counters.cache_hits + EXCLUDED.cache_hits,
   failures = usage_counters.failures + EXCLUDED.failures;
+
+-- name: GetAPIKeyByID :one
+SELECT id, user_id, access_key, secret_key_enc, revoked_at
+FROM api_keys
+WHERE id = $1;
+
+-- name: InsertJob :one
+INSERT INTO jobs (user_id, api_key_id, status, options, webhook_url)
+VALUES ($1, $2, 'queued', $3::text::jsonb, $4)
+RETURNING id, created_at;
+
+-- name: UpdateJob :exec
+UPDATE jobs
+SET status = $2,
+    result_key = COALESCE(NULLIF($3, ''), result_key),
+    error_code = COALESCE(NULLIF($4, ''), error_code),
+    finished_at = CASE WHEN $2 IN ('succeeded', 'failed') THEN now() ELSE finished_at END
+WHERE id = $1;
+
+-- name: GetJob :one
+SELECT id, user_id, api_key_id, status, options, result_key, error_code, webhook_url, created_at, finished_at
+FROM jobs
+WHERE id = $1 AND user_id = $2;
+
+-- name: ListUnfinishedJobs :many
+SELECT id, user_id, api_key_id, status, options, result_key, error_code, webhook_url, created_at, finished_at
+FROM jobs
+WHERE status IN ('queued', 'running') AND created_at > now() - interval '1 hour';

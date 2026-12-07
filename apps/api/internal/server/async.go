@@ -1,0 +1,213 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/async"
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/auth"
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/jobs"
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/limits"
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/options"
+)
+
+// asyncSlack is how long a queued async job may wait for a concurrency slot beyond its own timeout.
+const asyncSlack = 5 * time.Minute
+
+var failureMessages = map[string]string{
+	"navigation_failed":        "The page could not be loaded.",
+	"selector_not_found":       "The selector did not match any element.",
+	"blocked_destination":      "The destination is not allowed.",
+	"render_timeout":           "The render did not finish in time.",
+	"render_capacity_exceeded": "No render capacity was available in time.",
+}
+
+// accept stores the job, answers 202 and renders in the background. Quota and rate limit were
+// already checked; the concurrency slot is taken by the background run.
+func (s *server) accept(w http.ResponseWriter, reqID string, key auth.Key, opts options.Options, log *slog.Logger) {
+	if s.Async == nil {
+		writeError(w, reqID, "internal_error", "Async jobs are not available.", nil)
+		return
+	}
+	job, err := s.Async.Create(context.Background(), async.Job{
+		UserID: key.UserID, APIKeyID: key.ID, Options: opts, WebhookURL: opts.String("webhook_url"),
+	})
+	if err != nil {
+		log.Error("create job", "err", err)
+		writeError(w, reqID, "internal_error", "Could not create the job.", nil)
+		return
+	}
+	log.Info("job accepted", "job_id", job.ID)
+	s.bg.Add(1)
+	go func() {
+		defer s.bg.Done()
+		s.runAsync(job, key)
+	}()
+	w.Header().Set("X-Request-Id", reqID)
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"job_id": job.ID, "status": async.Queued, "status_url": "/v1/jobs/" + job.ID,
+	})
+}
+
+// runAsync renders a job to completion, records usage, stores the outcome and sends the webhook.
+func (s *server) runAsync(job async.Job, key auth.Key) {
+	opts := options.Options(job.Options)
+	log := slog.With("job_id", job.ID, "user_id", job.UserID)
+	timeout := time.Duration(opts.Float("timeout") * float64(time.Second))
+	ctx, cancel := context.WithTimeout(context.Background(), timeout+asyncSlack)
+	defer cancel()
+
+	if s.Limits != nil {
+		release, ok := s.acquireSlot(ctx, key)
+		if !ok {
+			s.finishAsync(ctx, job, key, "", "render_capacity_exceeded", limits.Failure)
+			return
+		}
+		defer release()
+	}
+	if err := s.Async.Update(ctx, job.ID, async.Running, "", ""); err != nil {
+		log.Warn("mark running", "err", err)
+	}
+
+	cacheKey, err := opts.CacheKey()
+	if err != nil {
+		s.finishAsync(ctx, job, key, "", "internal_error", limits.Failure)
+		return
+	}
+	out, err := s.render(ctx, key, opts, cacheKey, objectKeyFor(job.UserID, cacheKey, opts))
+	if err != nil {
+		code := "internal_error"
+		var re *jobs.RenderError
+		if errors.As(err, &re) {
+			code = re.Code
+		} else {
+			log.Error("render", "err", err)
+		}
+		s.finishAsync(ctx, job, key, "", code, limits.Failure)
+		return
+	}
+	kind := limits.Render
+	if out.cached {
+		kind = limits.CacheHit
+	}
+	s.finishAsync(ctx, job, key, out.key, "", kind)
+}
+
+func (s *server) acquireSlot(ctx context.Context, key auth.Key) (func(), bool) {
+	for {
+		if release, ok := s.Limits.Acquire(key.UserID, key.Plan); ok {
+			return release, true
+		}
+		select {
+		case <-ctx.Done():
+			return nil, false
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}
+
+func (s *server) finishAsync(ctx context.Context, job async.Job, key auth.Key, resultKey, code string, kind limits.Kind) {
+	status := async.Succeeded
+	if code != "" {
+		status = async.Failed
+	}
+	s.record(ctx, key, kind)
+	// The outcome must be stored even if the render context already expired.
+	if err := s.Async.Update(context.WithoutCancel(ctx), job.ID, status, resultKey, code); err != nil {
+		slog.Error("store job outcome", "err", err, "job_id", job.ID)
+	}
+	slog.Info("job finished", "job_id", job.ID, "status", status, "error_code", code)
+	if job.WebhookURL != "" && s.Webhooks != nil {
+		job.Status, job.ResultKey, job.ErrorCode, job.FinishedAt = status, resultKey, code, s.Now()
+		s.Webhooks.Notify(job, key.Secret)
+	}
+}
+
+// getJob handles GET /v1/jobs/{id}.
+func (s *server) getJob(w http.ResponseWriter, r *http.Request) {
+	reqID := newRequestID()
+	log := slog.With("request_id", reqID)
+	key, ok := s.authenticate(w, r, reqID, log)
+	if !ok {
+		return
+	}
+	if s.Limits != nil {
+		if ok, wait := s.Limits.Allow(key.UserID, key.Plan); !ok {
+			writeErrorAfter(w, reqID, "rate_limited", "Too many requests. Slow down and retry.", nil, wait)
+			return
+		}
+	}
+	if s.Async == nil {
+		writeError(w, reqID, "internal_error", "Async jobs are not available.", nil)
+		return
+	}
+	job, err := s.Async.Get(r.Context(), r.PathValue("id"), key.UserID)
+	if errors.Is(err, async.ErrNotFound) {
+		writeError(w, reqID, "job_not_found", "No job with that ID.", nil)
+		return
+	}
+	if err != nil {
+		log.Error("get job", "err", err)
+		writeError(w, reqID, "internal_error", "Could not read the job.", nil)
+		return
+	}
+	body := map[string]any{
+		"job_id": job.ID, "status": job.Status, "created_at": job.CreatedAt.UTC().Format(time.RFC3339),
+	}
+	if !job.FinishedAt.IsZero() {
+		body["finished_at"] = job.FinishedAt.UTC().Format(time.RFC3339)
+	}
+	switch job.Status {
+	case async.Succeeded:
+		url, err := s.Store.Presign(r.Context(), job.ResultKey, s.PresignTTL)
+		if err != nil {
+			log.Error("presign", "err", err)
+			writeError(w, reqID, "internal_error", "Could not create a download URL.", nil)
+			return
+		}
+		body["result"] = map[string]any{
+			"url": url, "expires_at": s.Now().Add(s.PresignTTL).UTC().Format(time.RFC3339),
+		}
+	case async.Failed:
+		msg := failureMessages[job.ErrorCode]
+		if msg == "" {
+			msg = "The render failed."
+		}
+		body["error"] = map[string]any{"code": job.ErrorCode, "message": msg}
+	}
+	w.Header().Set("X-Request-Id", reqID)
+	writeJSON(w, http.StatusOK, body)
+}
+
+// Resume restarts jobs that were queued or running when the API stopped. Call once at startup.
+func (a *API) Resume(ctx context.Context) {
+	s := a.s
+	if s.Async == nil || s.KeyByID == nil {
+		return
+	}
+	pending, err := s.Async.Unfinished(ctx)
+	if err != nil {
+		slog.Error("resume jobs", "err", err)
+		return
+	}
+	for _, job := range pending {
+		key, err := s.KeyByID(ctx, job.APIKeyID)
+		if err != nil {
+			slog.Error("resume: key lookup", "err", err, "job_id", job.ID)
+			_ = s.Async.Update(ctx, job.ID, async.Failed, "", "internal_error")
+			continue
+		}
+		slog.Info("resuming job", "job_id", job.ID)
+		s.bg.Add(1)
+		go func() {
+			defer s.bg.Done()
+			s.runAsync(job, key)
+		}()
+	}
+}
+
+// Wait blocks until background jobs finish (used at shutdown).
+func (a *API) Wait() { a.s.bg.Wait() }

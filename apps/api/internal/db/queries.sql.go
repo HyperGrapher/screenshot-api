@@ -66,6 +66,75 @@ func (q *Queries) GetAPIKeyByAccessKey(ctx context.Context, accessKey string) (G
 	return i, err
 }
 
+const getAPIKeyByID = `-- name: GetAPIKeyByID :one
+SELECT id, user_id, access_key, secret_key_enc, revoked_at
+FROM api_keys
+WHERE id = $1
+`
+
+type GetAPIKeyByIDRow struct {
+	ID           pgtype.UUID
+	UserID       string
+	AccessKey    string
+	SecretKeyEnc string
+	RevokedAt    pgtype.Timestamptz
+}
+
+func (q *Queries) GetAPIKeyByID(ctx context.Context, id pgtype.UUID) (GetAPIKeyByIDRow, error) {
+	row := q.db.QueryRow(ctx, getAPIKeyByID, id)
+	var i GetAPIKeyByIDRow
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.AccessKey,
+		&i.SecretKeyEnc,
+		&i.RevokedAt,
+	)
+	return i, err
+}
+
+const getJob = `-- name: GetJob :one
+SELECT id, user_id, api_key_id, status, options, result_key, error_code, webhook_url, created_at, finished_at
+FROM jobs
+WHERE id = $1 AND user_id = $2
+`
+
+type GetJobParams struct {
+	ID     pgtype.UUID
+	UserID string
+}
+
+type GetJobRow struct {
+	ID         pgtype.UUID
+	UserID     string
+	ApiKeyID   pgtype.UUID
+	Status     string
+	Options    []byte
+	ResultKey  pgtype.Text
+	ErrorCode  pgtype.Text
+	WebhookUrl pgtype.Text
+	CreatedAt  pgtype.Timestamptz
+	FinishedAt pgtype.Timestamptz
+}
+
+func (q *Queries) GetJob(ctx context.Context, arg GetJobParams) (GetJobRow, error) {
+	row := q.db.QueryRow(ctx, getJob, arg.ID, arg.UserID)
+	var i GetJobRow
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.ApiKeyID,
+		&i.Status,
+		&i.Options,
+		&i.ResultKey,
+		&i.ErrorCode,
+		&i.WebhookUrl,
+		&i.CreatedAt,
+		&i.FinishedAt,
+	)
+	return i, err
+}
+
 const getUsageRenders = `-- name: GetUsageRenders :one
 SELECT COALESCE(
   (SELECT renders FROM usage_counters WHERE user_id = $1 AND period_start = $2), 0
@@ -110,4 +179,110 @@ func (q *Queries) GetUserPlan(ctx context.Context, userID string) (GetUserPlanRo
 		&i.PeriodEnd,
 	)
 	return i, err
+}
+
+const insertJob = `-- name: InsertJob :one
+INSERT INTO jobs (user_id, api_key_id, status, options, webhook_url)
+VALUES ($1, $2, 'queued', $3::text::jsonb, $4)
+RETURNING id, created_at
+`
+
+type InsertJobParams struct {
+	UserID     string
+	ApiKeyID   pgtype.UUID
+	Column3    string
+	WebhookUrl pgtype.Text
+}
+
+type InsertJobRow struct {
+	ID        pgtype.UUID
+	CreatedAt pgtype.Timestamptz
+}
+
+func (q *Queries) InsertJob(ctx context.Context, arg InsertJobParams) (InsertJobRow, error) {
+	row := q.db.QueryRow(ctx, insertJob,
+		arg.UserID,
+		arg.ApiKeyID,
+		arg.Column3,
+		arg.WebhookUrl,
+	)
+	var i InsertJobRow
+	err := row.Scan(&i.ID, &i.CreatedAt)
+	return i, err
+}
+
+const listUnfinishedJobs = `-- name: ListUnfinishedJobs :many
+SELECT id, user_id, api_key_id, status, options, result_key, error_code, webhook_url, created_at, finished_at
+FROM jobs
+WHERE status IN ('queued', 'running') AND created_at > now() - interval '1 hour'
+`
+
+type ListUnfinishedJobsRow struct {
+	ID         pgtype.UUID
+	UserID     string
+	ApiKeyID   pgtype.UUID
+	Status     string
+	Options    []byte
+	ResultKey  pgtype.Text
+	ErrorCode  pgtype.Text
+	WebhookUrl pgtype.Text
+	CreatedAt  pgtype.Timestamptz
+	FinishedAt pgtype.Timestamptz
+}
+
+func (q *Queries) ListUnfinishedJobs(ctx context.Context) ([]ListUnfinishedJobsRow, error) {
+	rows, err := q.db.Query(ctx, listUnfinishedJobs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListUnfinishedJobsRow
+	for rows.Next() {
+		var i ListUnfinishedJobsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.ApiKeyID,
+			&i.Status,
+			&i.Options,
+			&i.ResultKey,
+			&i.ErrorCode,
+			&i.WebhookUrl,
+			&i.CreatedAt,
+			&i.FinishedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const updateJob = `-- name: UpdateJob :exec
+UPDATE jobs
+SET status = $2,
+    result_key = COALESCE(NULLIF($3, ''), result_key),
+    error_code = COALESCE(NULLIF($4, ''), error_code),
+    finished_at = CASE WHEN $2 IN ('succeeded', 'failed') THEN now() ELSE finished_at END
+WHERE id = $1
+`
+
+type UpdateJobParams struct {
+	ID      pgtype.UUID
+	Status  string
+	Column3 interface{}
+	Column4 interface{}
+}
+
+func (q *Queries) UpdateJob(ctx context.Context, arg UpdateJobParams) error {
+	_, err := q.db.Exec(ctx, updateJob,
+		arg.ID,
+		arg.Status,
+		arg.Column3,
+		arg.Column4,
+	)
+	return err
 }

@@ -121,12 +121,6 @@ func (s *server) take(w http.ResponseWriter, r *http.Request, parse func() (opti
 				key.Plan.PeriodEnd.Sub(s.Now()))
 			return
 		}
-		release, ok := s.Limits.Acquire(key.UserID, key.Plan)
-		if !ok {
-			writeError(w, reqID, "rate_limited", "Too many concurrent renders for this plan.", nil)
-			return
-		}
-		defer release()
 	}
 	opts, err := parse()
 	var ve *options.ValidationError
@@ -145,8 +139,21 @@ func (s *server) take(w http.ResponseWriter, r *http.Request, parse func() (opti
 		writeError(w, reqID, "internal_error", "Could not compute the cache key.", nil)
 		return
 	}
-	objectKey := "renders/" + key.UserID + "/" + cacheKey + "." + extensions[opts.String("format")]
+	objectKey := objectKeyFor(key.UserID, cacheKey, opts)
 	log = log.With("user_id", key.UserID, "engine", opts.String("engine"), "cache_key", cacheKey)
+
+	if opts.Bool("async") {
+		s.accept(w, reqID, key, opts, log)
+		return
+	}
+	if s.Limits != nil {
+		release, ok := s.Limits.Acquire(key.UserID, key.Plan)
+		if !ok {
+			writeError(w, reqID, "rate_limited", "Too many concurrent renders for this plan.", nil)
+			return
+		}
+		defer release()
+	}
 
 	out, err := s.render(r.Context(), key, opts, cacheKey, objectKey)
 	if err != nil {
@@ -168,6 +175,10 @@ func (s *server) take(w http.ResponseWriter, r *http.Request, parse func() (opti
 	}
 	log.Info("take", "cache_hit", out.cached, "bytes", out.size)
 	s.respond(w, r, reqID, opts.String("response_type"), out)
+}
+
+func objectKeyFor(userID, cacheKey string, opts options.Options) string {
+	return "renders/" + userID + "/" + cacheKey + "." + extensions[opts.String("format")]
 }
 
 func (s *server) record(ctx context.Context, key auth.Key, k limits.Kind) {
