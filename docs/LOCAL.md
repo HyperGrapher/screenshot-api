@@ -39,8 +39,9 @@ pnpm check:setup                   # verifies env, Chrome and an R2 write/read/d
 pnpm local
 ```
 
-This starts the Go API (`:8080`) and the worker (`:8081`) with prefixed logs; Ctrl+C stops both.
-Then, in another terminal:
+This starts the Go API (`:8080`), the worker (`:8081`) and the dashboard (`:3000`, open http://localhost:3000 and sign in with the seeded demo login) with prefixed logs; Ctrl+C stops all three.
+The dashboard needs `BETTER_AUTH_SECRET` and `ENCRYPTION_KEY` (same as the API's) in the root `.env`.
+To test the API directly, in another terminal:
 
 ```powershell
 curl.exe "http://localhost:8080/v1/take?url=https://example.com&access_key=<DEMO_ACCESS_KEY>" -o out.png

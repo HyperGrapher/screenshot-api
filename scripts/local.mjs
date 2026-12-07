@@ -1,4 +1,4 @@
-// `pnpm local`: runs the Go API and the worker together with prefixed logs. Ctrl+C stops both.
+// `pnpm local`: runs the Go API, the worker and the dashboard together with prefixed logs. Ctrl+C stops all.
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -8,6 +8,7 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const children = [
   ['api   ', 'go', ['run', './cmd/api'], `${root}apps/api`],
   ['worker', 'pnpm', ['--filter', '@repo/worker', 'start'], root],
+  ['web   ', 'pnpm', ['--filter', '@repo/web', 'dev'], root],
 ].map(([name, cmd, args, cwd]) => {
   const child = spawn(cmd, args, {
     cwd,
