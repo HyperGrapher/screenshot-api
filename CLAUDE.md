@@ -2,6 +2,7 @@
 
 Website screenshot API (ScreenshotOne-style), built as a production-grade portfolio demo.
 The full spec is `docs/PRD.md`. Read the relevant section before starting a task, and follow the build phases in order.
+Current status, open items and environment notes: `docs/HANDOFF.md`. Read it first and update it at the end of each session.
 
 ## Architecture (short)
 
