@@ -69,7 +69,7 @@ Go runs the API because it is light and I/O-bound; TypeScript runs the render wo
 | Layer | Choice | Why |
 | --- | --- | --- |
 | Dashboard + landing | Next.js (App Router) on Vercel | Server components, route handlers, free hosting |
-| Styling | StyleX + Base UI primitives (no shadcn) | shadcn ships Tailwind classes; Base UI is headless, so StyleX owns all styles |
+| Styling | shadcn/ui on Base UI primitives, Tailwind v4 | Owned component source, accessible headless primitives, fastest path to a polished dashboard (ADR 0002) |
 | Dashboard data | tRPC + @tanstack/react-query, Drizzle + Neon (`neon-http` driver) | Typed internal API; serverless-safe connections |
 | Forms and state | react-hook-form + Zod; Zustand for playground builder state | Server state stays in React Query |
 | Auth (dashboard) | better-auth, sign-up disabled | Seeded demo accounts only |
@@ -259,9 +259,9 @@ The playground is the centerpiece: reviewers build a render with a form, see the
 
 **UI build rules**
 
-- StyleX for all styles; design tokens in `defineVars` (color, space, radius, type) with light and dark themes via `createTheme`.
+- shadcn/ui components (Base UI flavour, `base-nova` style) live in `packages/ui`; theme tokens are CSS variables in `globals.css`, light/dark via `next-themes`.
 - Base UI primitives wrapped in `packages/ui` (Button, Input, Select, Dialog, Tabs, Toast, Tooltip, Switch, Table).
-- Spike first: confirm the StyleX compiler plugin works with the Next.js bundler in use (Turbopack or webpack).
+- Spike A outcome (ADR 0002): StyleX was dropped in favour of shadcn/ui on Base UI.
 
 ## SDKs and MCP server
 
@@ -332,13 +332,13 @@ One GitHub repo, pnpm workspaces + Turborepo for the TypeScript packages, with t
 ```text
 .
 ├─ apps/
-│  ├─ web/            Next.js dashboard + landing + docs (StyleX, tRPC, better-auth)
+│  ├─ web/            Next.js dashboard + landing + docs (shadcn/ui, tRPC, better-auth)
 │  ├─ api/            Go API (go.mod), embedded NATS, sqlc queries
 │  └─ worker/         Node/TS render worker (Playwright, Effect, engines/)
 ├─ packages/
 │  ├─ schema/         Zod options + errors → JSON Schema + OpenAPI
 │  ├─ db/             Drizzle schema, migrations, seed
-│  ├─ ui/             Base UI + StyleX components and tokens
+│  ├─ ui/             shadcn/ui (Base UI) components + Tailwind theme
 │  ├─ sdk-node/       Node SDK
 │  ├─ mcp/            MCP server
 │  └─ config/         shared tsconfig, eslint/biome config
@@ -370,7 +370,7 @@ The first working milestone is a vertical slice: a signed GET request returns a 
 
 1. **Phase 0 — Monorepo and spikes**
    - Scaffold the layout, CI and `CLAUDE.md` files; docker compose with Postgres + MinIO.
-   - Spike A: StyleX + Base UI in Next. Spike B: Chromium vs Obscura on 20 sites.
+   - Spike A: UI stack in Next (resolved: shadcn/ui on Base UI). Spike B: Chromium vs Obscura on 20 sites.
    - Done when: CI is green, both spikes are written up as ADRs.
 2. **Phase 1 — Vertical slice**
    - `packages/schema` (core options), Drizzle schema + seed, Go `GET /v1/take` with header auth, embedded NATS, worker with Chromium, R2 upload, binary response.
@@ -401,7 +401,7 @@ The first working milestone is a vertical slice: a signed GET request returns a 
 | Chromium worker exceeds Fly's monthly credit | Small monthly bill | Auto-stop worker; concurrency 1–2; Obscura-only fallback on 512 MB |
 | Worker cold start after idle | First render slow | "Warming up" state in the playground; keep-warm ping during interviews |
 | Obscura fidelity or CDP gaps | Lite engine unreliable | Spike first; keep it opt-in; per-engine supported options |
-| StyleX plugin incompatible with the Next bundler | Styling setup blocks progress | Spike in Phase 0; fall back to webpack build if needed |
+| ~~StyleX plugin incompatible with the Next bundler~~ | Resolved | Switched to shadcn/ui on Base UI (ADR 0002) |
 | Neon free compute exhausted | Dashboard and key lookups fail | Cached keys, batched writes, no queue polling in Postgres |
 | SSRF bypass | Internal network exposure | Guard on every request, IP pinning, dedicated test suite |
 

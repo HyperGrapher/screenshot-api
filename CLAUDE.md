@@ -5,12 +5,12 @@ The full spec is `docs/PRD.md`. Read the relevant section before starting a task
 
 ## Architecture (short)
 
-- `apps/web`: Next.js (App Router) on Vercel. Dashboard, playground, landing, docs. StyleX + Base UI, tRPC + React Query, Drizzle (Neon `neon-http`), better-auth (sign-up disabled), Zustand, react-hook-form + Zod.
+- `apps/web`: Next.js (App Router) on Vercel. Dashboard, playground, landing, docs. shadcn/ui on Base UI (Tailwind v4), tRPC + React Query, Drizzle (Neon `neon-http`), better-auth (sign-up disabled), Zustand, react-hook-form + Zod.
 - `apps/api`: Go. Public REST API `/v1/*`, HMAC-signed URLs, validation against JSON Schema from `packages/schema`, rate limits, cache lookup, `singleflight`, embedded NATS JetStream. pgx + sqlc.
 - `apps/worker`: Node + TypeScript. Playwright, `@ghostery/adblocker-playwright`, Effect-TS. Engines: `chromium` (default, chrome-headless-shell) and `obscura`. SSRF guard on every request. Uploads to R2.
 - `packages/schema`: Zod render options and error codes. Exports JSON Schema and OpenAPI. This is the single contract.
 - `packages/db`: Drizzle schema, migrations, seed. Drizzle owns all migrations; Go reads tables through sqlc.
-- `packages/ui`: Base UI primitives styled with StyleX, plus tokens (`defineVars`, `createTheme`).
+- `packages/ui`: shadcn/ui components (Base UI flavour), Tailwind v4 theme in `src/styles/globals.css`.
 - `packages/sdk-node`, `packages/mcp`, `sdks/python`: thin clients.
 - `testdata/`: shared fixtures (`signing-vectors.json`, `ssrf-cases.json`) used by Go, Node and Python tests.
 
@@ -27,7 +27,7 @@ The full spec is `docs/PRD.md`. Read the relevant section before starting a task
 
 ## Rules
 
-- No shadcn and no Tailwind. All styling is StyleX.
+- UI is shadcn/ui on Base UI with Tailwind v4 (ADR 0002). Add components with `pnpm dlx shadcn@latest add <name>` from `apps/web`; they land in `packages/ui`. No StyleX, no Radix.
 - Do not change render options in more than one place: edit `packages/schema`, then regenerate (`pnpm --filter @repo/schema build`).
 - Never put secrets in the repo. Every base URL, host and limit comes from env vars (see `.env.example`).
 - Neon stays off the hot path: cache API keys in memory, batch usage and request-log writes. Never poll Postgres as a queue.

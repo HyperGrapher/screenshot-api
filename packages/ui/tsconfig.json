@@ -1,4 +1,11 @@
 {
   "extends": "@repo/config/tsconfig/library.json",
+  "compilerOptions": {
+    "lib": ["DOM", "DOM.Iterable", "ES2023"],
+    "jsx": "react-jsx",
+    "paths": {
+      "@repo/ui/*": ["./src/*"]
+    }
+  },
   "include": ["src", "*.ts"]
 }
