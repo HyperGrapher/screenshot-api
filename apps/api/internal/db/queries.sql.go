@@ -172,6 +172,32 @@ func (q *Queries) GetJobByID(ctx context.Context, id pgtype.UUID) (GetJobByIDRow
 	return i, err
 }
 
+const getStorageTarget = `-- name: GetStorageTarget :one
+SELECT id, user_id, kind, endpoint, bucket, region, credentials_enc
+FROM storage_targets
+WHERE id = $1 AND user_id = $2
+`
+
+type GetStorageTargetParams struct {
+	ID     pgtype.UUID
+	UserID string
+}
+
+func (q *Queries) GetStorageTarget(ctx context.Context, arg GetStorageTargetParams) (StorageTarget, error) {
+	row := q.db.QueryRow(ctx, getStorageTarget, arg.ID, arg.UserID)
+	var i StorageTarget
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.Kind,
+		&i.Endpoint,
+		&i.Bucket,
+		&i.Region,
+		&i.CredentialsEnc,
+	)
+	return i, err
+}
+
 const getUsageRenders = `-- name: GetUsageRenders :one
 SELECT COALESCE(
   (SELECT renders FROM usage_counters WHERE user_id = $1 AND period_start = $2), 0

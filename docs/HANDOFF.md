@@ -178,7 +178,7 @@ Done:
 - Webhooks (`webhook_url`, requires `async=true`): signed POST, `X-Signature: t=<unix>,v1=<hmac>`, retries after
   1m/5m/30m/2h (5 attempts), every attempt in `webhook_deliveries`, pending retries resumed on restart. Receivers
   must treat delivery as at-least-once. The URL is vetted at request time and the socket refuses private
-  addresses (`internal/netguard`, connect-time check, no redirects, no proxy). `WEBHOOK_ALLOW_PRIVATE=true` is for
+  addresses (`internal/netguard`, connect-time check, no redirects, no proxy). `OUTBOUND_ALLOW_PRIVATE=true` is for
   local testing only.
 - Verified end to end locally: async job, signed webhook verified by an independent Node HMAC, 500 -> retry logged
   and resumed after restart.
@@ -186,4 +186,12 @@ Done:
 Caveats: run ONE API instance (in-memory limits/queues; two instances duplicate webhook retries, seen in testing).
 Stray `go run` binaries survive `pkill -f cmd/api`: find them with `ps aux | grep go-build`.
 
-Open in Phase 4: `storage` option (upload to the user's own S3/R2), `requests` log batching, hosted `/v1/usage`.
+- `storage` option: `storage=<target uuid>` (+ optional `storage_path`) copies the render into the user's own S3/R2
+  bucket after it renders (sync and async; `stored:{bucket,key}` in the JSON response/job, `X-Stored-*` headers on
+  binary). Targets are `storage_targets` rows with `credentials_enc` = AES-GCM of
+  `{"access_key_id","secret_access_key"}` (`encryptCredentials` in packages/db). The endpoint is user supplied, so the
+  upload connection refuses private addresses (`OUTBOUND_ALLOW_PRIVATE=true` disables that locally; it replaced
+  `WEBHOOK_ALLOW_PRIVATE`). Unknown/foreign target -> 400 invalid_options; upload failure -> 502 `storage_upload_failed`.
+  Verified against a real `storage_targets` row with a fake S3.
+
+Open in Phase 4: `requests` log batching, `/v1/usage`.

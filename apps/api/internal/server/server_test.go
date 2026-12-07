@@ -23,6 +23,7 @@ import (
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/limits"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/signing"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/storage"
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/userstore"
 )
 
 type fakeKeys map[string]auth.Key
@@ -747,5 +748,112 @@ func TestWebhookURLIsVettedBeforeAJobExists(t *testing.T) {
 	}
 	if len(mj.jobs) != 0 {
 		t.Fatal("no job may be created for a rejected webhook URL")
+	}
+}
+
+// ---- storage targets ----
+
+type fakeTargets map[string]userstore.Target // key: userID + "/" + id
+
+func (f fakeTargets) Get(_ context.Context, id, userID string) (userstore.Target, error) {
+	if t, ok := f[userID+"/"+id]; ok {
+		return t, nil
+	}
+	return userstore.Target{}, userstore.ErrNotFound
+}
+
+type fakeUploader struct {
+	mu   sync.Mutex
+	puts []struct{ Target, Key, Mime, Body string }
+	err  error
+}
+
+func (f *fakeUploader) Put(_ context.Context, t userstore.Target, key, mime string, body io.Reader, size int64) error {
+	b, _ := io.ReadAll(body)
+	if int64(len(b)) != size {
+		return fmt.Errorf("size %d != %d", len(b), size)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return f.err
+	}
+	f.puts = append(f.puts, struct{ Target, Key, Mime, Body string }{t.Bucket, key, mime, string(b)})
+	return nil
+}
+
+const tid = "3f1c0f0e-8d2b-4a52-9c57-0b7f6c7d9a11"
+
+func storageSetup(t *testing.T) (*API, *memJobs, *fakeUploader) {
+	t.Helper()
+	api, mj, _, _ := asyncSetup(t)
+	up := &fakeUploader{}
+	api.s.Targets = fakeTargets{"u1/" + tid: {Kind: "r2", Bucket: "my-bucket", AccessKeyID: "a", Secret: "b"}}
+	api.s.Uploader = up
+	return api, mj, up
+}
+
+func TestStorageCopiesRenderToUserBucket(t *testing.T) {
+	api, _, up := storageSetup(t)
+	base := "/v1/take?url=https%3A%2F%2Fexample.com&storage=" + tid
+
+	rec := get(api, base+"&response_type=json", "X-Access-Key", "ak_demo")
+	if rec.Code != 200 {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	st, _ := jobBody(t, rec)["stored"].(map[string]any)
+	if st["bucket"] != "my-bucket" || !strings.HasPrefix(st["key"].(string), "screenshots/") || !strings.HasSuffix(st["key"].(string), ".png") {
+		t.Fatalf("stored %v", st)
+	}
+	if len(up.puts) != 1 || up.puts[0].Mime != "image/png" || !strings.HasPrefix(up.puts[0].Body, "\x89PNG-fake-") {
+		t.Fatalf("uploads %+v", up.puts)
+	}
+
+	// Binary response: same bytes plus headers, custom path, and the cached render is copied again.
+	rec = get(api, base+"&storage_path=shots%2Fhome.png", "X-Access-Key", "ak_demo")
+	if rec.Code != 200 || rec.Header().Get("X-Stored-Key") != "shots/home.png" || rec.Header().Get("X-Stored-Bucket") != "my-bucket" {
+		t.Fatalf("%d %v", rec.Code, rec.Header())
+	}
+	if len(up.puts) != 2 || up.puts[1].Key != "shots/home.png" {
+		t.Fatalf("uploads %+v", up.puts)
+	}
+}
+
+func TestStorageRejectsUnknownOrForeignTargetsAndReportsUploadFailure(t *testing.T) {
+	api, _, up := storageSetup(t)
+	// A target that belongs to someone else is indistinguishable from a missing one.
+	for _, id := range []string{"00000000-0000-4000-8000-000000000000", tid} {
+		hdr := "ak_demo"
+		if id == tid {
+			hdr = "ak_other"
+		}
+		rec := get(api, "/v1/take?url=https%3A%2F%2Fexample.com&storage="+id, "X-Access-Key", hdr)
+		if rec.Code != 400 || !strings.Contains(rec.Body.String(), "unknown storage target") {
+			t.Fatalf("%s: %d %s", id, rec.Code, rec.Body)
+		}
+	}
+	up.err = errors.New("AccessDenied: secret-detail")
+	rec := get(api, "/v1/take?url=https%3A%2F%2Fexample.com&storage="+tid, "X-Access-Key", "ak_demo")
+	if rec.Code != 502 || errCode(t, rec) != "storage_upload_failed" || strings.Contains(rec.Body.String(), "secret-detail") {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestStorageWithAsyncJobs(t *testing.T) {
+	api, mj, up := storageSetup(t)
+	rec := get(api, "/v1/take?url=https%3A%2F%2Fexample.com&async=true&storage="+tid+"&storage_path=a%2Fb.png", "X-Access-Key", "ak_demo")
+	id, _ := jobBody(t, rec)["job_id"].(string)
+	waitFor(t, "job", func() bool { j, _ := mj.Get(context.Background(), id, "u1"); return j.Status == async.Succeeded })
+	st, _ := jobBody(t, get(api, "/v1/jobs/"+id, "X-Access-Key", "ak_demo"))["stored"].(map[string]any)
+	if st["bucket"] != "my-bucket" || st["key"] != "a/b.png" || len(up.puts) != 1 {
+		t.Fatalf("stored %v, puts %+v", st, up.puts)
+	}
+
+	up.err = errors.New("boom")
+	rec = get(api, "/v1/take?url=https%3A%2F%2Fother.example&async=true&storage="+tid, "X-Access-Key", "ak_demo")
+	id, _ = jobBody(t, rec)["job_id"].(string)
+	waitFor(t, "failed job", func() bool { j, _ := mj.Get(context.Background(), id, "u1"); return j.Status == async.Failed })
+	if j, _ := mj.Get(context.Background(), id, "u1"); j.ErrorCode != "storage_upload_failed" {
+		t.Fatalf("job %+v", j)
 	}
 }

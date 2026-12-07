@@ -20,6 +20,7 @@ import (
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/jobs"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/limits"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/storage"
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/userstore"
 )
 
 // KeyLookup resolves an access key (satisfied by *auth.KeyCache).
@@ -49,6 +50,9 @@ type Deps struct {
 	Webhooks Notifier
 	// CheckWebhookURL vets webhook_url at request time (private destinations); nil skips it.
 	CheckWebhookURL func(ctx context.Context, rawURL string) error
+	// Targets and Uploader implement the `storage` option; nil makes it unavailable.
+	Targets  userstore.Targets
+	Uploader userstore.Uploader
 	// KeyByID resolves a key for resuming jobs after a restart; nil disables resuming.
 	KeyByID func(ctx context.Context, id string) (auth.Key, error)
 }

@@ -16,6 +16,7 @@ type Querier interface {
 	GetAPIKeyByID(ctx context.Context, id pgtype.UUID) (GetAPIKeyByIDRow, error)
 	GetJob(ctx context.Context, arg GetJobParams) (GetJobRow, error)
 	GetJobByID(ctx context.Context, id pgtype.UUID) (GetJobByIDRow, error)
+	GetStorageTarget(ctx context.Context, arg GetStorageTargetParams) (StorageTarget, error)
 	GetUsageRenders(ctx context.Context, arg GetUsageRendersParams) (int32, error)
 	GetUserPlan(ctx context.Context, userID string) (GetUserPlanRow, error)
 	InsertJob(ctx context.Context, arg InsertJobParams) (InsertJobRow, error)

@@ -139,6 +139,20 @@ export const RenderOptionsObject = z
       .max(2048)
       .optional()
       .describe('Called with a signed POST when an async job finishes. Requires async=true.'),
+    storage: z
+      .uuid()
+      .optional()
+      .describe('ID of one of your storage targets (S3 or R2). The render is also copied there.'),
+    storage_path: z
+      .string()
+      .min(1)
+      .max(512)
+      // No lookahead: the same pattern runs in Go (RE2). `..` segments are excluded via `not`.
+      .regex(/^[\x21-\x2e\x30-\x7e][\x20-\x7e]*$/, 'must be a relative path')
+      .refine((v) => !/(^|\/)\.\.(\/|$)/.test(v), 'must not contain ..')
+      .meta({ not: { pattern: '(^|/)\\.\\.(/|$)' } })
+      .optional()
+      .describe('Object key inside the storage target. Defaults to screenshots/<cache key>.<ext>.'),
   })
   .strict();
 
@@ -178,6 +192,14 @@ export const CROSS_FIELD_RULES: ReadonlyArray<{
         { not: { required: ['webhook_url'] } },
         { required: ['async'], properties: { async: { const: true } } },
       ],
+    },
+  },
+  {
+    message: 'storage_path requires storage.',
+    path: 'storage_path',
+    check: (o) => o.storage_path === undefined || o.storage !== undefined,
+    jsonSchema: {
+      anyOf: [{ not: { required: ['storage_path'] } }, { required: ['storage'] }],
     },
   },
 ];

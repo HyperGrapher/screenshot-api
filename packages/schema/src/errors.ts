@@ -14,6 +14,7 @@ export const ERROR_STATUS = {
   job_not_found: 404,
   rate_limited: 429,
   quota_exceeded: 429,
+  storage_upload_failed: 502,
   render_capacity_exceeded: 503,
   render_timeout: 503,
   internal_error: 500,

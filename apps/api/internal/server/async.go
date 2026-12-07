@@ -22,6 +22,7 @@ var failureMessages = map[string]string{
 	"selector_not_found":       "The selector did not match any element.",
 	"blocked_destination":      "The destination is not allowed.",
 	"render_timeout":           "The render did not finish in time.",
+	"storage_upload_failed":    "The render could not be copied to your storage target.",
 	"render_capacity_exceeded": "No render capacity was available in time.",
 }
 
@@ -92,6 +93,16 @@ func (s *server) runAsync(job async.Job, key auth.Key) {
 	kind := limits.Render
 	if out.cached {
 		kind = limits.CacheHit
+	}
+	if target, err := s.lookupTarget(ctx, key, opts); err != nil || target != nil {
+		if err == nil {
+			_, err = s.copyToTarget(ctx, *target, opts, cacheKey, out)
+		}
+		if err != nil {
+			log.Error("storage upload", "err", err)
+			s.finishAsync(ctx, job, key, "", "storage_upload_failed", kind)
+			return
+		}
 	}
 	s.finishAsync(ctx, job, key, out.key, "", kind)
 }
@@ -170,6 +181,11 @@ func (s *server) getJob(w http.ResponseWriter, r *http.Request) {
 		}
 		body["result"] = map[string]any{
 			"url": url, "expires_at": s.Now().Add(s.PresignTTL).UTC().Format(time.RFC3339),
+		}
+		if target, err := s.lookupTarget(r.Context(), key, options.Options(job.Options)); err == nil && target != nil {
+			if ck, err := options.Options(job.Options).CacheKey(); err == nil {
+				body["stored"] = stored{Bucket: target.Bucket, Key: targetKey(options.Options(job.Options), ck)}.json()
+			}
 		}
 	case async.Failed:
 		msg := failureMessages[job.ErrorCode]

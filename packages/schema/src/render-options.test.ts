@@ -125,6 +125,21 @@ describe('async and webhook_url', () => {
   });
 });
 
+describe('storage options', () => {
+  const base = { url: 'https://example.com', storage: '3f1c0f0e-8d2b-4a52-9c57-0b7f6c7d9a11' };
+  it('accepts a target id with an optional relative path', () => {
+    expect(RenderOptions.safeParse(base).success).toBe(true);
+    expect(RenderOptions.safeParse({ ...base, storage_path: 'shots/home.png' }).success).toBe(true);
+  });
+  it.each(['/abs.png', '../up.png', 'a/../b.png'])('rejects path %s', (storage_path) => {
+    expect(RenderOptions.safeParse({ ...base, storage_path }).success).toBe(false);
+  });
+  it('requires storage for storage_path and a uuid target', () => {
+    expect(RenderOptions.safeParse({ url: base.url, storage_path: 'x.png' }).success).toBe(false);
+    expect(RenderOptions.safeParse({ url: base.url, storage: 'not-a-uuid' }).success).toBe(false);
+  });
+});
+
 describe('page-control options', () => {
   it('bounds injected CSS/JS at 100 KB', () => {
     expect(parse({ styles: 'a'.repeat(LIMITS.maxInjectBytes) }).success).toBe(true);

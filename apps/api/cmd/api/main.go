@@ -25,6 +25,7 @@ import (
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/netguard"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/server"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/storage"
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/userstore"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/webhook"
 )
 
@@ -125,7 +126,7 @@ func run(logger *slog.Logger) error {
 	}
 	defer queue.Close()
 
-	hooks := webhook.New(webhook.PGLog{Q: queries}, cfg.WebhookAllowPrivate)
+	hooks := webhook.New(webhook.PGLog{Q: queries}, cfg.OutboundAllowPrivate)
 	hooks.Presign = func(ctx context.Context, key string) (string, time.Time, error) {
 		u, err := store.Presign(ctx, key, cfg.PresignTTL)
 		return u, time.Now().Add(cfg.PresignTTL), err
@@ -147,12 +148,14 @@ func run(logger *slog.Logger) error {
 		return job, key.Secret, err
 	}
 	var checkHook func(context.Context, string) error
-	if !cfg.WebhookAllowPrivate {
+	if !cfg.OutboundAllowPrivate {
 		checkHook = func(ctx context.Context, raw string) error { return netguard.CheckURL(ctx, raw, nil) }
 	}
 	api := server.NewAPI(server.Deps{
 		Webhooks: hooks, CheckWebhookURL: checkHook,
-		Keys: keys, Store: store, Jobs: queue, Limits: lim,
+		Targets:  userstore.PGTargets{Q: queries, EncryptionKey: cfg.EncryptionKey},
+		Uploader: userstore.MinioUploader{AllowPrivate: cfg.OutboundAllowPrivate},
+		Keys:     keys, Store: store, Jobs: queue, Limits: lim,
 		Async: async.PGStore{Q: queries}, KeyByID: keyByID,
 		Ready: func() bool {
 			pctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

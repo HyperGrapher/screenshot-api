@@ -146,6 +146,17 @@ func (s *server) take(w http.ResponseWriter, r *http.Request, parse func() (opti
 			return
 		}
 	}
+	target, err := s.lookupTarget(r.Context(), key, opts)
+	switch {
+	case errors.Is(err, errNoTarget):
+		writeError(w, reqID, "invalid_options", "One or more options are invalid.",
+			[]options.Detail{{Field: "storage", Message: "unknown storage target."}})
+		return
+	case err != nil:
+		log.Error("storage target", "err", err)
+		writeError(w, reqID, "internal_error", "Could not load the storage target.", nil)
+		return
+	}
 	objectKey := objectKeyFor(key.UserID, cacheKey, opts)
 	log = log.With("user_id", key.UserID, "engine", opts.String("engine"), "cache_key", cacheKey)
 
@@ -180,8 +191,18 @@ func (s *server) take(w http.ResponseWriter, r *http.Request, parse func() (opti
 	} else {
 		s.record(r.Context(), key, limits.Render)
 	}
+	var copied *stored
+	if target != nil {
+		dst, err := s.copyToTarget(r.Context(), *target, opts, cacheKey, out)
+		if err != nil {
+			log.Error("storage upload", "err", err)
+			writeError(w, reqID, "storage_upload_failed", "The render could not be copied to your storage target.", nil)
+			return
+		}
+		copied = &dst
+	}
 	log.Info("take", "cache_hit", out.cached, "bytes", out.size)
-	s.respond(w, r, reqID, opts.String("response_type"), out)
+	s.respond(w, r, reqID, opts.String("response_type"), out, copied)
 }
 
 func objectKeyFor(userID, cacheKey string, opts options.Options) string {
@@ -243,13 +264,17 @@ func (s *server) render(ctx context.Context, key auth.Key, opts options.Options,
 	return out, nil
 }
 
-func (s *server) respond(w http.ResponseWriter, r *http.Request, reqID, responseType string, out rendered) {
+func (s *server) respond(w http.ResponseWriter, r *http.Request, reqID, responseType string, out rendered, copied *stored) {
 	w.Header().Set("X-Request-Id", reqID)
 	cacheHdr := "MISS"
 	if out.cached {
 		cacheHdr = "HIT"
 	}
 	w.Header().Set("X-Cache", cacheHdr)
+	if copied != nil {
+		w.Header().Set("X-Stored-Bucket", copied.Bucket)
+		w.Header().Set("X-Stored-Key", copied.Key)
+	}
 
 	switch responseType {
 	case "json", "redirect":
@@ -263,13 +288,17 @@ func (s *server) respond(w http.ResponseWriter, r *http.Request, reqID, response
 			http.Redirect(w, r, url, http.StatusFound)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{
+		body := map[string]any{
 			"url":          url,
 			"expires_at":   s.Now().Add(s.PresignTTL).UTC().Format(time.RFC3339),
 			"content_type": out.mime,
 			"size":         out.size,
 			"cache_hit":    out.cached,
-		})
+		}
+		if copied != nil {
+			body["stored"] = copied.json()
+		}
+		writeJSON(w, http.StatusOK, body)
 	default:
 		body, info, err := s.Store.Get(r.Context(), out.key)
 		if err != nil {

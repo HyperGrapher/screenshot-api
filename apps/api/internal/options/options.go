@@ -29,7 +29,7 @@ var authParams = map[string]bool{"access_key": true, "signature": true, "expires
 // timeout is added to the PRD's list: a longer budget cannot produce a different image.
 var nonVisual = map[string]bool{
 	"response_type": true, "cache": true, "cache_ttl": true, "async": true,
-	"webhook_url": true, "timeout": true,
+	"webhook_url": true, "timeout": true, "storage": true, "storage_path": true,
 }
 
 // Options is a validated option set with defaults applied. Numbers are float64, as decoded from JSON.

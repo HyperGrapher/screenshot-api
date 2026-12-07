@@ -67,3 +67,8 @@ WHERE next_attempt_at IS NOT NULL;
 SELECT id, user_id, api_key_id, status, options, result_key, error_code, webhook_url, created_at, finished_at
 FROM jobs
 WHERE id = $1;
+
+-- name: GetStorageTarget :one
+SELECT id, user_id, kind, endpoint, bucket, region, credentials_enc
+FROM storage_targets
+WHERE id = $1 AND user_id = $2;

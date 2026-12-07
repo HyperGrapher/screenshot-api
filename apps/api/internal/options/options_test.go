@@ -250,3 +250,16 @@ func TestWebhookRequiresAsync(t *testing.T) {
 		t.Fatalf("want the readable message, got %+v", ve.Details)
 	}
 }
+
+func TestStoragePathRules(t *testing.T) {
+	id := "3f1c0f0e-8d2b-4a52-9c57-0b7f6c7d9a11"
+	for path, ok := range map[string]bool{"shots/home.png": true, "a b/c.png": true, "/abs.png": false, "../up.png": false, "a/../b.png": false, "a/..": false, "..hidden/x.png": true} {
+		_, err := FromJSON(map[string]any{"url": "https://example.com", "storage": id, "storage_path": path})
+		if (err == nil) != ok {
+			t.Errorf("%q: err=%v, want ok=%v", path, err, ok)
+		}
+	}
+	if _, err := FromJSON(map[string]any{"url": "https://example.com", "storage_path": "x.png"}); err == nil {
+		t.Error("storage_path without storage must be rejected")
+	}
+}
