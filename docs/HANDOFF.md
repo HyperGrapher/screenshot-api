@@ -4,7 +4,7 @@ Last updated: 2026-12-07. Read this, then `CLAUDE.md` and the relevant `docs/PRD
 
 ## Where things stand
 
-Phase 0 is done. Next up is Phase 1.
+Phases 0–5 are done (see the per-phase sections below; later sections are newer). Next up is Phase 6 (SDKs, MCP) and Phase 7 (observability).
 
 | Item | State | Where |
 | --- | --- | --- |
@@ -199,3 +199,13 @@ Stray `go run` binaries survive `pkill -f cmd/api`: find them with `ps aux | gre
 - `GET /v1/usage`: period, plan limits, renders / cache_hits / failures / remaining.
 
 Phase 4 is complete (done-criteria: 20 concurrent identical requests = 1 render; failing webhook retried and logged).
+
+## Phase 5 progress (dashboard)
+
+- [x] Auth: better-auth email+password, sign-up disabled (`apps/web/src/server/auth.ts`). The seed creates the demo user's credential account: `demo@example.com` / `demo-password` locally; for a remote DB set `DEMO_EMAIL`/`DEMO_PASSWORD` (otherwise a password is generated and printed once). `/app/*` redirects to `/login` without a session.
+- [x] Data access: `server/db.ts` picks Drizzle `neon-http` for `*.neon.tech` URLs, `postgres-js` otherwise. `next.config.ts` loads the repo-root `.env` (Next only reads `apps/web/.env`).
+- [x] tRPC (`server/routers/*`, client in `lib/trpc.tsx`): overview, keys (create shows the secret once, rename, revoke), requests (filters + keyset pagination), jobs (with webhook deliveries), storage (credentials encrypted with `encryptCredentials`), playground (`render` calls the Go API server-side with the user's access key; `signUrl` decrypts the secret and signs, `server/sign.ts` passes `testdata/signing-vectors.json`).
+- [x] Pages: landing `/`, `/docs` (generated from `@repo/schema`: options table, cross-field rules, error codes), `/login`, `/app` (usage vs quota, 14-day chart, cache hit rate, p50/p95, recent), playground (Zustand option builder, engine compare, curl/Node/Python snippets, signed URL), keys, requests, jobs & webhooks, storage, settings (theme).
+- Verified with Playwright against local Postgres, fake S3, real worker/Chrome and the Go API: login, create key, render, copy-able curl snippet, signed URL fetch (200 image/png), request visible in the log. `next build` passes.
+- Env for the web app: `DATABASE_URL`, `BETTER_AUTH_SECRET`, `ENCRYPTION_KEY` (same value as the API's), `PUBLIC_API_URL`, `PUBLIC_APP_URL`.
+- Not done: "test connection" button for storage targets (needs an API endpoint to probe the bucket), per-key last-used (the API doesn't write `last_used_at` yet), Playwright e2e in CI, a real obscura engine for the compare view (it will show the API's error until Obscura is wired), OpenAPI download link on `/docs`.
