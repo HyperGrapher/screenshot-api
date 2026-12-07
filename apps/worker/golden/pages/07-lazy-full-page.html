@@ -1,0 +1,3 @@
+<!doctype html><meta charset="utf-8"><style>html,body{margin:0} body{background:#e5e7eb}.sec{height:620px;margin:0 0 12px;background:#cbd5e1}.sec.lz{transition:none}
+</style><div class="sec" style="background:#fca5a5"></div><div class="sec lz"></div><div class="sec lz"></div><div class="sec lz"></div>
+<script>const cs=['#86efac','#93c5fd','#fde68a'];let i=0;const io=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting){e.target.style.background=cs[[...document.querySelectorAll('.lz')].indexOf(e.target)];io.unobserve(e.target)}}));document.querySelectorAll('.lz').forEach(el=>io.observe(el))</script>
