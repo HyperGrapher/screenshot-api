@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -15,7 +16,7 @@ import (
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/storage"
 )
 
-var extensions = map[string]string{"png": "png", "jpeg": "jpg", "webp": "webp"}
+var extensions = map[string]string{"png": "png", "jpeg": "jpg", "webp": "webp", "pdf": "pdf"}
 
 type rendered struct {
 	key     string
@@ -25,32 +26,66 @@ type rendered struct {
 	timings map[string]float64
 }
 
-// take handles GET /v1/take: auth, validate, cache lookup, singleflight render, respond.
-func (s *server) take(w http.ResponseWriter, r *http.Request) {
-	reqID := newRequestID()
-	log := slog.With("request_id", reqID)
+// maxBodyBytes bounds POST /v1/take: html/markdown up to 2 MiB plus injected CSS/JS and JSON overhead.
+const maxBodyBytes = 6 << 20
 
-	// Auth. Signed URLs (signature/expires) arrive in Phase 3; today the access key is the credential.
+func (s *server) authenticate(w http.ResponseWriter, r *http.Request, reqID string, log *slog.Logger) (auth.Key, bool) {
+	// Signed URLs (signature/expires) arrive in Phase 3; today the access key is the credential.
 	accessKey := r.Header.Get("X-Access-Key")
 	if accessKey == "" {
 		accessKey = r.URL.Query().Get("access_key")
 	}
 	if accessKey == "" {
 		writeError(w, reqID, "missing_access_key", "Provide an access key via the X-Access-Key header or access_key parameter.", nil)
-		return
+		return auth.Key{}, false
 	}
 	key, err := s.Keys.Lookup(r.Context(), accessKey)
 	if errors.Is(err, auth.ErrNotFound) {
 		writeError(w, reqID, "invalid_access_key", "The access key is unknown or revoked.", nil)
-		return
+		return auth.Key{}, false
 	}
 	if err != nil {
 		log.Error("key lookup", "err", err)
 		writeError(w, reqID, "internal_error", "Could not verify the access key.", nil)
+		return auth.Key{}, false
+	}
+	return key, true
+}
+
+// takeGET handles GET /v1/take: options come from the query string.
+func (s *server) takeGET(w http.ResponseWriter, r *http.Request) {
+	s.take(w, r, func() (options.Options, error) { return options.FromQuery(r.URL.Query()) })
+}
+
+// takePOST handles POST /v1/take: options come from a JSON body (html, markdown, headers, cookies, long CSS/JS).
+func (s *server) takePOST(w http.ResponseWriter, r *http.Request) {
+	s.take(w, r, func() (options.Options, error) {
+		var in map[string]any
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+		if err := dec.Decode(&in); err != nil {
+			var tooBig *http.MaxBytesError
+			if errors.As(err, &tooBig) {
+				return nil, &options.ValidationError{Details: []options.Detail{{Field: "", Message: "request body is too large"}}}
+			}
+			return nil, &options.ValidationError{Details: []options.Detail{{Field: "", Message: "body must be a JSON object"}}}
+		}
+		if in == nil {
+			return nil, &options.ValidationError{Details: []options.Detail{{Field: "", Message: "body must be a JSON object"}}}
+		}
+		return options.FromJSON(in)
+	})
+}
+
+// take authenticates, validates, checks the cache, renders (sharing identical in-flight renders) and responds.
+func (s *server) take(w http.ResponseWriter, r *http.Request, parse func() (options.Options, error)) {
+	reqID := newRequestID()
+	log := slog.With("request_id", reqID)
+
+	key, ok := s.authenticate(w, r, reqID, log)
+	if !ok {
 		return
 	}
-
-	opts, err := options.FromQuery(r.URL.Query())
+	opts, err := parse()
 	var ve *options.ValidationError
 	if errors.As(err, &ve) {
 		writeError(w, reqID, "invalid_options", "One or more options are invalid.", ve.Details)

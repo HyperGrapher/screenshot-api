@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -162,5 +163,22 @@ func TestReady(t *testing.T) {
 	q.Close()
 	if q.Ready() {
 		t.Fatal("a closed queue must not report ready")
+	}
+}
+
+func TestLargeInlineInputSurvivesTheQueue(t *testing.T) {
+	big := strings.Repeat("x", 3<<20) // above NATS's 1 MiB default payload limit
+	var got atomic.Int64
+	q := newQ(t, fakeRenderer(func(_ context.Context, j Job) (Result, error) {
+		got.Store(int64(len(j.Options["html"].(string))))
+		return Result{Key: "k"}, nil
+	}), 1)
+	j := job("big", 10*time.Second)
+	j.Options = map[string]any{"html": big}
+	if _, err := submit(q, j); err != nil {
+		t.Fatal(err)
+	}
+	if got.Load() != int64(len(big)) {
+		t.Fatalf("worker saw %d bytes, want %d", got.Load(), len(big))
 	}
 }

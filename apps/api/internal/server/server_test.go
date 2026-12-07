@@ -296,3 +296,67 @@ func TestResponseTypes(t *testing.T) {
 		t.Fatalf("redirect: %d %v", rec.Code, rec.Header())
 	}
 }
+
+func post(h http.Handler, path, body string, hdr ...string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	for i := 0; i+1 < len(hdr); i += 2 {
+		req.Header.Set(hdr[i], hdr[i+1])
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestPostRendersHTMLAndPassesObjectOptions(t *testing.T) {
+	h, _, fj := setup(t)
+	rec := post(h, "/v1/take", `{"html":"<h1>hi</h1>","format":"pdf","headers":{"X-A":"1"},"cookies":[{"name":"a","value":"b","domain":"example.com"}]}`, "X-Access-Key", "ak_demo")
+	if rec.Code != 200 {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	job := fj.last.Load()
+	if !strings.HasSuffix(job.ObjectKey, ".pdf") || job.Options["html"] != "<h1>hi</h1>" {
+		t.Fatalf("job %+v", job)
+	}
+	if _, ok := job.Options["headers"].(map[string]any); !ok {
+		t.Fatalf("headers must reach the worker as an object: %#v", job.Options["headers"])
+	}
+	if _, ok := job.Options["url"]; ok {
+		t.Fatal("no url was sent")
+	}
+}
+
+func TestPostAuthAndBodyErrors(t *testing.T) {
+	h, _, fj := setup(t)
+	if rec := post(h, "/v1/take", `{"html":"x"}`); rec.Code != 401 || errCode(t, rec) != "missing_access_key" {
+		t.Fatalf("no key: %d %s", rec.Code, rec.Body)
+	}
+	for name, body := range map[string]string{
+		"not json":      `{nope`,
+		"array":         `[1]`,
+		"null":          `null`,
+		"both inputs":   `{"html":"x","url":"https://example.com"}`,
+		"unknown field": `{"html":"x","nope":1}`,
+	} {
+		rec := post(h, "/v1/take", body, "X-Access-Key", "ak_demo")
+		if rec.Code != 400 || errCode(t, rec) != "invalid_options" {
+			t.Errorf("%s: %d %s", name, rec.Code, rec.Body)
+		}
+	}
+	huge := `{"html":"` + strings.Repeat("a", 7<<20) + `"}`
+	if rec := post(h, "/v1/take", huge, "X-Access-Key", "ak_demo"); rec.Code != 400 || !strings.Contains(rec.Body.String(), "too large") {
+		t.Fatalf("oversized body: %d %.200s", rec.Code, rec.Body)
+	}
+	if fj.calls.Load() != 0 {
+		t.Fatal("rejected requests must not reach the queue")
+	}
+}
+
+func TestPostAndGetShareCacheEntries(t *testing.T) {
+	h, _, fj := setup(t)
+	get(h, "/v1/take?access_key=ak_demo&url=https://example.com&selector=%23a")
+	rec := post(h, "/v1/take", `{"url":"https://example.com","selector":"#a"}`, "X-Access-Key", "ak_demo")
+	if rec.Header().Get("X-Cache") != "HIT" || fj.calls.Load() != 1 {
+		t.Fatalf("equivalent GET and POST must share one render: %v calls=%d", rec.Header(), fj.calls.Load())
+	}
+}

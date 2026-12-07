@@ -61,7 +61,8 @@ func New(d Deps) http.Handler {
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
 	})
-	mux.HandleFunc("GET /v1/take", s.take)
+	mux.HandleFunc("GET /v1/take", s.takeGET)
+	mux.HandleFunc("POST /v1/take", s.takePOST)
 	return mux
 }
 

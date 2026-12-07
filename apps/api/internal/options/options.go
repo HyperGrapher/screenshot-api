@@ -114,6 +114,10 @@ func FromQuery(q url.Values) (Options, error) {
 		if authParams[k] || len(vs) == 0 {
 			continue
 		}
+		if s.types[k] == "array" {
+			in[k] = vs // repeated keys: ?hide_selectors=a&hide_selectors=b
+			continue
+		}
 		if len(vs) > 1 {
 			in[k] = vs // fails the type check, reported as a duplicate parameter
 			continue
@@ -123,7 +127,8 @@ func FromQuery(q url.Values) (Options, error) {
 	return validate(s, in)
 }
 
-// FromJSON validates a decoded JSON body (numbers must already be json.Number or float64).
+// FromJSON validates a decoded JSON body (the POST /v1/take path). Object options such as headers
+// and cookies are only reachable this way.
 func FromJSON(in map[string]any) (Options, error) {
 	s, err := load()
 	if err != nil {

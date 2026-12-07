@@ -56,6 +56,12 @@ func TestRejections(t *testing.T) {
 		"unknown option":      "url=https://example.com&nope=1",
 		"duplicate parameter": "url=https://example.com&format=png&format=jpeg",
 		"timeout over max":    "url=https://example.com&timeout=61",
+		"url and html":        "url=https://example.com&html=%3Cp%3Ex%3C/p%3E",
+		"selector with pdf":   "url=https://example.com&selector=%23a&format=pdf",
+		"empty selector":      "url=https://example.com&selector=",
+		"too many selectors":  "url=https://example.com&" + strings.Repeat("hide_selectors=.a&", 51),
+		"headers via query":   "url=https://example.com&headers=x",
+		"bad paper format":    "url=https://example.com&format=pdf&pdf_paper_format=B5",
 	}
 	for name, qs := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -73,6 +79,76 @@ func TestValidationErrorNamesTheField(t *testing.T) {
 	var ve *ValidationError
 	if !errors.As(err, &ve) || !strings.Contains(ve.Details[0].Field, "viewport_width") {
 		t.Fatalf("want field viewport_width, got %v", err)
+	}
+}
+
+func TestRepeatedKeysBuildArrays(t *testing.T) {
+	o, err := FromQuery(q("url=https://example.com&hide_selectors=.a&hide_selectors=%23b%2C.c"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := o["hide_selectors"].([]any)
+	if len(got) != 2 || got[0] != ".a" || got[1] != "#b,.c" {
+		t.Fatalf("hide_selectors = %v", o["hide_selectors"])
+	}
+	one, err := FromQuery(q("url=https://example.com&hide_selectors=.a"))
+	if err != nil || len(one["hide_selectors"].([]any)) != 1 {
+		t.Fatalf("single value must become a one-element array: %v %v", one, err)
+	}
+}
+
+func TestInputSources(t *testing.T) {
+	for _, in := range []map[string]any{
+		{"html": "<p>hi</p>"},
+		{"markdown": "# hi"},
+		{"url": "https://example.com", "format": "pdf", "pdf_paper_format": "Letter", "pdf_landscape": true},
+		{"url": "https://example.com", "selector": "#a", "hide_selectors": []any{".x"}, "styles": "a{}", "scripts": "1", "user_agent": "t"},
+		{"url": "https://example.com", "headers": map[string]any{"X-Test": "1"}, "cookies": []any{map[string]any{"name": "a", "value": "b", "same_site": "Lax"}}},
+	} {
+		if _, err := FromJSON(in); err != nil {
+			t.Errorf("%v: %v", in, err)
+		}
+	}
+	for name, in := range map[string]map[string]any{
+		"none":              {},
+		"html and markdown": {"html": "<p>x</p>", "markdown": "x"},
+		"empty html":        {"html": ""},
+		"bad header name":   {"url": "https://example.com", "headers": map[string]any{"bad name": "1"}},
+		"bad cookie":        {"url": "https://example.com", "cookies": []any{map[string]any{"name": "a"}}},
+		"styles too big":    {"url": "https://example.com", "styles": strings.Repeat("a", 102401)},
+	} {
+		if _, err := FromJSON(in); err == nil {
+			t.Errorf("%s: want error", name)
+		}
+	}
+}
+
+func TestCacheKeyCoversNewOptions(t *testing.T) {
+	key := func(in map[string]any) string {
+		o, err := FromJSON(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		k, _ := o.CacheKey()
+		return k
+	}
+	base := key(map[string]any{"url": "https://example.com"})
+	for name, in := range map[string]map[string]any{
+		"html":     {"html": "<p>a</p>"},
+		"html2":    {"html": "<p>b</p>"},
+		"selector": {"url": "https://example.com", "selector": "#a"},
+		"hide":     {"url": "https://example.com", "hide_selectors": []any{".a"}},
+		"styles":   {"url": "https://example.com", "styles": "a{}"},
+		"cookies":  {"url": "https://example.com", "cookies": []any{map[string]any{"name": "a", "value": "b"}}},
+		"pdf":      {"url": "https://example.com", "format": "pdf"},
+		"banners":  {"url": "https://example.com", "block_cookie_banners": true},
+	} {
+		if key(in) == base {
+			t.Errorf("%s must change the cache key", name)
+		}
+	}
+	if key(map[string]any{"url": "https://example.com", "block_cookie_banners": false, "pdf_paper_format": "A4"}) != base {
+		t.Error("explicit defaults must not change the cache key")
 	}
 }
 

@@ -62,6 +62,8 @@ func NewQueue(ctx context.Context, cfg Config) (*Queue, error) {
 		StoreDir:   cfg.StoreDir,
 		NoLog:      true,
 		NoSigs:     true,
+		// Jobs carry inline html/markdown (up to 2 MiB each plus injected CSS/JS); the default is 1 MiB.
+		MaxPayload: 8 * 1024 * 1024,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("nats server: %w", err)

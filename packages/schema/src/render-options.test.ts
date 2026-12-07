@@ -1,6 +1,15 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { coerceQuery, LIMITS, RenderJob, RenderOptions, statusFor } from './index';
+import {
+  coerceQuery,
+  LIMITS,
+  RenderJob,
+  RenderOptions,
+  RenderOptionsObject,
+  statusFor,
+} from './index';
 
 const parse = (o: Record<string, unknown>) =>
   RenderOptions.safeParse({ url: 'https://example.com', ...o });
@@ -12,12 +21,17 @@ describe('RenderOptions defaults', () => {
       engine: 'chromium',
       format: 'png',
       image_quality: 80,
+      pdf_paper_format: 'A4',
+      pdf_landscape: false,
       viewport_width: 1280,
       viewport_height: 800,
       device_scale_factor: 1,
       full_page: false,
       block_ads: true,
+      block_cookie_banners: false,
+      block_chats: false,
       dark_mode: false,
+      reduced_motion: false,
       delay: 0,
       timeout: 30,
       response_type: 'binary',
@@ -54,9 +68,58 @@ describe('RenderOptions bounds', () => {
   });
 });
 
+describe('input and cross-field rules', () => {
+  it('requires exactly one of url, html, markdown', () => {
+    expect(RenderOptions.safeParse({}).success).toBe(false);
+    expect(RenderOptions.safeParse({ html: '<p>x</p>' }).success).toBe(true);
+    expect(RenderOptions.safeParse({ markdown: '# hi' }).success).toBe(true);
+    expect(RenderOptions.safeParse({ url: 'https://example.com', html: '<p>x</p>' }).success).toBe(
+      false,
+    );
+    expect(RenderOptions.safeParse({ html: '<p>x</p>', markdown: '# hi' }).success).toBe(false);
+    expect(RenderOptions.safeParse({ html: '' }).success).toBe(false);
+  });
+
+  it('does not allow selector with pdf', () => {
+    expect(parse({ format: 'pdf' }).success).toBe(true);
+    expect(parse({ selector: '#a' }).success).toBe(true);
+    expect(parse({ selector: '#a', format: 'pdf' }).success).toBe(false);
+  });
+
+  it('emits both rules into the generated JSON Schema', () => {
+    const generated = JSON.parse(
+      readFileSync(
+        join(import.meta.dirname, '..', 'generated', 'render-options.schema.json'),
+        'utf8',
+      ),
+    ) as { allOf: unknown[] };
+    expect(generated.allOf).toHaveLength(2);
+  });
+});
+
+describe('page-control options', () => {
+  it('bounds injected CSS/JS at 100 KB', () => {
+    expect(parse({ styles: 'a'.repeat(LIMITS.maxInjectBytes) }).success).toBe(true);
+    expect(parse({ styles: 'a'.repeat(LIMITS.maxInjectBytes + 1) }).success).toBe(false);
+    expect(parse({ scripts: 'a'.repeat(LIMITS.maxInjectBytes + 1) }).success).toBe(false);
+  });
+
+  it('validates selectors, headers and cookies', () => {
+    expect(parse({ selector: '' }).success).toBe(false);
+    expect(parse({ hide_selectors: Array(51).fill('.a') }).success).toBe(false);
+    expect(parse({ hide_selectors: ['.a', '#b'] }).success).toBe(true);
+    expect(parse({ headers: { 'X-Test': '1' } }).success).toBe(true);
+    expect(parse({ headers: { 'bad header': '1' } }).success).toBe(false);
+    expect(parse({ cookies: [{ name: 'a', value: 'b', same_site: 'Lax' }] }).success).toBe(true);
+    expect(parse({ cookies: [{ name: 'a', value: 'b', same_site: 'Wild' }] }).success).toBe(false);
+    expect(parse({ cookies: [{ name: 'a', value: 'b', extra: 1 }] }).success).toBe(false);
+    expect(parse({ pdf_paper_format: 'B5' }).success).toBe(false);
+  });
+});
+
 describe('generated JSON Schema', () => {
   it('restricts url to http(s) so non-Zod validators agree', () => {
-    const json = z.toJSONSchema(RenderOptions, { io: 'input' }) as unknown as {
+    const json = z.toJSONSchema(RenderOptionsObject, { io: 'input' }) as unknown as {
       properties: { url: { pattern?: string } };
       additionalProperties?: boolean;
     };
@@ -88,6 +151,17 @@ describe('coerceQuery', () => {
       viewport_width: 800,
     });
     expect(RenderOptions.safeParse(q).success).toBe(true);
+  });
+
+  it('collects repeated keys for array options and flags duplicate scalars', () => {
+    const q = coerceQuery({
+      url: 'https://example.com',
+      hide_selectors: ['.a', '#b, .c'],
+      format: ['png', 'jpeg'],
+    });
+    expect(q.hide_selectors).toEqual(['.a', '#b, .c']);
+    expect(RenderOptions.safeParse(q).success).toBe(false); // duplicate format
+    expect(coerceQuery({ hide_selectors: '.a' }).hide_selectors).toEqual(['.a']);
   });
 
   it('leaves bad values as strings so validation fails', () => {
