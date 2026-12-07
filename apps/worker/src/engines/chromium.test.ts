@@ -122,6 +122,20 @@ describe.skipIf(!chromePath)('chromium engine (CHROME_PATH)', () => {
     expect((e as RenderError).message).not.toMatch(/127\.0\.0\.1/);
   }, 30_000);
 
+  it('reports an unresolvable public host as navigation_failed, not blocked_destination', async () => {
+    const guard = createGuard(async () => {
+      throw new Error('NXDOMAIN');
+    });
+    const dead = RenderJob.parse({
+      ...job('/'),
+      options: { url: 'https://no-such-host.example/' },
+    });
+    const e = await run(dead, guard).catch((x) => x);
+    expect(e).toBeInstanceOf(RenderError);
+    expect((e as RenderError).code).toBe('navigation_failed');
+    expect((e as RenderError).message).toMatch(/could not be resolved/);
+  }, 30_000);
+
   it('maps a page that never finishes to render_timeout', async () => {
     const e = await run(job('/slow', {}, 2_500)).catch((x) => x);
     expect(e).toBeInstanceOf(RenderError);
@@ -138,7 +152,8 @@ describe.skipIf(!chromePath)('chromium engine (CHROME_PATH)', () => {
 
   it('blocks private subresources but still renders the page', async () => {
     const publicish: NetworkGuard = {
-      check: async (u) => (u.includes('/leak') ? { ok: false, reason: 'blocked' } : { ok: true }),
+      check: async (u) =>
+        u.includes('/leak') ? { ok: false, kind: 'blocked', reason: 'blocked' } : { ok: true },
     };
     hits.length = 0;
     const html = encodeURIComponent('<img src="/leak"><h1>ok</h1>');

@@ -9,7 +9,10 @@ import { BlockList, isIP } from 'node:net';
  * Still to come in Phase 3: pinning the resolved IP to the connection (DNS rebinding), the
  * redirect cap, and the shared `testdata/ssrf-cases.json` suite.
  */
-export type Verdict = { ok: true } | { ok: false; reason: string };
+export type Verdict =
+  | { ok: true }
+  /** `unresolved` is a plain navigation failure (typo, dead domain); `blocked` is a policy refusal. */
+  | { ok: false; kind: 'blocked' | 'unresolved'; reason: string };
 
 export interface NetworkGuard {
   check(url: string): Promise<Verdict>;
@@ -82,11 +85,11 @@ export function createGuard(resolve: Resolver = defaultResolver): NetworkGuard {
       try {
         url = new URL(rawUrl);
       } catch {
-        return { ok: false, reason: 'invalid URL' };
+        return { ok: false, kind: 'blocked', reason: 'invalid URL' };
       }
       if (rawUrl === 'about:blank') return { ok: true };
       if (!ALLOWED_PROTOCOLS.has(url.protocol)) {
-        return { ok: false, reason: `scheme ${url.protocol} is not allowed` };
+        return { ok: false, kind: 'blocked', reason: `scheme ${url.protocol} is not allowed` };
       }
       if (url.protocol === 'data:' || url.protocol === 'blob:') return { ok: true };
 
@@ -99,13 +102,15 @@ export function createGuard(resolve: Resolver = defaultResolver): NetworkGuard {
         try {
           addresses = await resolve(host);
         } catch {
-          return { ok: false, reason: 'host did not resolve' };
+          return { ok: false, kind: 'unresolved', reason: 'host did not resolve' };
         }
-        if (addresses.length === 0) return { ok: false, reason: 'host did not resolve' };
+        if (addresses.length === 0) {
+          return { ok: false, kind: 'unresolved', reason: 'host did not resolve' };
+        }
       }
       // Block if ANY answer is internal: a mixed answer is a rebinding setup.
       if (addresses.some(isBlockedAddress)) {
-        return { ok: false, reason: 'destination is not a public address' };
+        return { ok: false, kind: 'blocked', reason: 'destination is not a public address' };
       }
       return { ok: true };
     },

@@ -221,23 +221,30 @@ func TestSingleflightSharesOneRender(t *testing.T) {
 	h, _, fj := setup(t)
 	fj.delay = 150 * time.Millisecond
 	var wg sync.WaitGroup
-	codes := make(chan int, 8)
+	recs := make(chan *httptest.ResponseRecorder, 8)
 	for range 8 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			codes <- get(h, "/v1/take?access_key=ak_demo&url=https://example.com").Code
+			recs <- get(h, "/v1/take?access_key=ak_demo&url=https://example.com")
 		}()
 	}
 	wg.Wait()
-	close(codes)
-	for c := range codes {
-		if c != 200 {
-			t.Fatalf("got %d", c)
+	close(recs)
+	misses := 0
+	for rec := range recs {
+		if rec.Code != 200 {
+			t.Fatalf("got %d", rec.Code)
+		}
+		if rec.Header().Get("X-Cache") == "MISS" {
+			misses++
 		}
 	}
 	if fj.calls.Load() != 1 {
 		t.Fatalf("want 1 render for 8 identical requests, got %d", fj.calls.Load())
+	}
+	if misses != 1 {
+		t.Fatalf("exactly one request (the one that rendered) should be a MISS, got %d", misses)
 	}
 }
 

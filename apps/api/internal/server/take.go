@@ -94,7 +94,9 @@ func (s *server) render(ctx context.Context, key auth.Key, opts options.Options,
 		return rendered{}, err
 	}
 
-	v, err, shared := s.flight.Do(objectKey, func() (any, error) {
+	led := false
+	v, err, _ := s.flight.Do(objectKey, func() (any, error) {
+		led = true
 		timeout := time.Duration(opts.Float("timeout") * float64(time.Second))
 		// Detached from the first caller: if it disconnects, the others still need the render.
 		jctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout+5*time.Second)
@@ -117,7 +119,7 @@ func (s *server) render(ctx context.Context, key auth.Key, opts options.Options,
 		return rendered{}, err
 	}
 	out := v.(rendered)
-	out.cached = shared // a request that joined someone else's render did no work of its own
+	out.cached = !led // singleflight's shared flag is also true for the leader, so track leadership ourselves
 	return out, nil
 }
 

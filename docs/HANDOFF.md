@@ -51,7 +51,32 @@ Branch `claude/laughing-thompson-n117ee` holds the Spike A and B commits on top 
   - Auth today: `X-Access-Key` header or `access_key` query param. `signature`/`expires` are ignored until Phase 3 (signed URLs), so do not treat a signature as verified.
   - Not yet built (Phase 2/3 per PRD): rate limits, quotas, usage/request-log batching, async jobs, `POST /v1/take`, `/v1/jobs`, `/v1/usage`, `singleflight` across instances.
   - The R2/MinIO wrapper is only unit-tested; the first real round trip happens in step 4 with MinIO.
-- [ ] 4. `apps/worker`: see below.
+- [x] 4. `apps/worker`: `POST /render` (bearer `WORKER_TOKEN`, constant-time compare), `GET /healthz`.
+  - `RenderEngine` interface (`src/engine.ts`) with the Chromium engine (`src/engines/chromium.ts`): one browser, a `newContext()` per job (closed by the Effect Scope), relaunch if the browser died. Supports viewport, `device_scale_factor`, `full_page` (viewport grown to the page height, capped at 16,384 px), `dark_mode`, `delay`, `block_ads` (Ghostery lists; fails open with a log line if the lists can't load), png/jpeg/webp (webp via CDP, Playwright can't emit it). Obscura is not wired in yet.
+  - Minimal SSRF guard (`src/guard.ts`) on every request (page-level route registered after Ghostery, plus a context-level backstop for popups): scheme allowlist and DNS-resolved private/loopback/link-local/multicast/reserved block (any private answer blocks). Top-level blocked → `blocked_destination`; unresolvable host → `navigation_failed`; blocked subresources are dropped and the page still renders. **Phase 3 still owes:** IP pinning against DNS rebinding, redirect cap, and `testdata/ssrf-cases.json`.
+  - Capacity is `WORKER_CONCURRENCY`; over that it answers 429 (the API dispatcher retries until the job deadline). Jobs past their deadline are dropped; the render is cut off at the deadline (`render_timeout`).
+  - `src/storage.ts` uploads with `@aws-sdk/client-s3` (path-style) and writes the `ttl` metadata the API's cache check reads. Worker env: `CHROME_PATH`, `WORKER_TOKEN`, `WORKER_PORT` (8081), `R2_*`.
+  - Job contract lives in `packages/schema/src/job.ts` (`RenderJob`, `RenderResult`, `WorkerError`); the Go structs in `apps/api/internal/jobs` mirror it by hand.
+
+**Phase 1 locally: done.** Verified with real Postgres, embedded NATS, the real worker and Chromium, and `scripts/fake-s3.mjs` standing in for MinIO (this session could not pull container images or run downloaded servers): `curl "localhost:8080/v1/take?url=https://example.com&access_key=demo_access_key" > out.png` gives a 1280×800 PNG; a repeat is `X-Cache: HIT` and byte-identical; 4 concurrent identical requests produce one render; `169.254.169.254` and `localhost` are refused with `blocked_destination`.
+
+To run it by hand (four terminals; MinIO via compose instead of the stub if Docker works for you):
+
+```bash
+node scripts/fake-s3.mjs   # or: docker compose -f infra/docker-compose.yml up -d minio minio-init
+```
+
+```bash
+cd apps/worker && WORKER_TOKEN=dev CHROME_PATH=$CHROME_PATH R2_ACCESS_KEY_ID=x R2_SECRET_ACCESS_KEY=y pnpm start
+```
+
+```bash
+cd apps/api && WORKER_TOKEN=dev R2_ACCESS_KEY_ID=x R2_SECRET_ACCESS_KEY=y go run ./cmd/api
+```
+
+Note `R2_BUCKET` in this cloud environment is `renders`, so keys come out as `renders/renders/...`; the compose default bucket is `screenshots`.
+
+**Phase 1 still owes:** the same curl against real MinIO (SigV4 and presigned URLs are only unit-tested against the stub), then `infra/fly.api.toml`, `infra/fly.worker.toml`, the worker Dockerfile and a deploy for the "and on Fly" half of the done-when. Those need a Fly account and an owner decision on region/product name (PRD open questions).
 
 ## Next: Phase 1 (vertical slice)
 

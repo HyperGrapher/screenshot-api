@@ -88,8 +88,18 @@ describe('createGuard', () => {
     'http://[fdaa::1]/',
     'http://internal.example/',
     'http://rebind.example/', // one private answer is enough
-    'http://nxdomain.example/',
   ])('blocks destination %s', async (u) => expect(await ok(u)).toBe(false));
+
+  it('reports an unresolvable host as unresolved, not blocked', async () => {
+    expect(await guard.check('http://nxdomain.example/')).toMatchObject({
+      ok: false,
+      kind: 'unresolved',
+    });
+    expect(await guard.check('http://internal.example/')).toMatchObject({
+      ok: false,
+      kind: 'blocked',
+    });
+  });
 
   it('does not leak the internal address in the reason', async () => {
     const v = await guard.check('http://internal.example/');

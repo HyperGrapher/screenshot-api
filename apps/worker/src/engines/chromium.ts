@@ -98,13 +98,15 @@ async function capture(
   const timings: Record<string, number> = {};
   const page = await context.newPage();
   let blockedTopLevel: string | undefined;
+  let unresolvedTopLevel = false;
 
   const enforce = async (route: import('playwright-core').Route) => {
     const request = route.request();
     const verdict = await guard.check(request.url());
     if (verdict.ok) return route.fallback();
     if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
-      blockedTopLevel = verdict.reason;
+      if (verdict.kind === 'blocked') blockedTopLevel = verdict.reason;
+      else unresolvedTopLevel = true;
     }
     return route.abort('blockedbyclient');
   };
@@ -123,6 +125,9 @@ async function capture(
   } catch (cause) {
     if (blockedTopLevel)
       throw new RenderError('blocked_destination', 'The destination is not allowed.');
+    if (unresolvedTopLevel) {
+      throw new RenderError('navigation_failed', 'The hostname could not be resolved.');
+    }
     if (cause instanceof Error && cause.name === 'TimeoutError') {
       throw new RenderError('render_timeout', 'The page did not finish loading in time.');
     }
