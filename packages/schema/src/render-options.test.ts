@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { coerceQuery, LIMITS, RenderOptions, statusFor } from './index';
+import { coerceQuery, LIMITS, RenderJob, RenderOptions, statusFor } from './index';
 
 const parse = (o: Record<string, unknown>) =>
   RenderOptions.safeParse({ url: 'https://example.com', ...o });
@@ -56,7 +56,7 @@ describe('RenderOptions bounds', () => {
 
 describe('generated JSON Schema', () => {
   it('restricts url to http(s) so non-Zod validators agree', () => {
-    const json = z.toJSONSchema(RenderOptions, { io: 'input' }) as {
+    const json = z.toJSONSchema(RenderOptions, { io: 'input' }) as unknown as {
       properties: { url: { pattern?: string } };
       additionalProperties?: boolean;
     };
@@ -102,5 +102,28 @@ describe('error codes', () => {
     expect(statusFor('signature_expired')).toBe(403);
     expect(statusFor('blocked_destination')).toBe(422);
     expect(statusFor('render_timeout')).toBe(503);
+  });
+});
+
+describe('RenderJob', () => {
+  const job = {
+    job_id: 'j1',
+    user_id: 'u1',
+    cache_key: 'abc',
+    object_key: 'renders/u1/abc.png',
+    options: { url: 'https://example.com' },
+    ttl_seconds: 3600,
+    deadline: '2026-12-07T03:00:30.123456789Z',
+  };
+
+  it('accepts what the Go API sends (RFC 3339 with nanoseconds) and applies option defaults', () => {
+    const parsed = RenderJob.parse(job);
+    expect(parsed.options.engine).toBe('chromium');
+  });
+
+  it('rejects bad deadlines and invalid options', () => {
+    expect(RenderJob.safeParse({ ...job, deadline: 'tomorrow' }).success).toBe(false);
+    expect(RenderJob.safeParse({ ...job, options: { url: 'file:///x' } }).success).toBe(false);
+    expect(RenderJob.safeParse({ ...job, ttl_seconds: 0 }).success).toBe(false);
   });
 });

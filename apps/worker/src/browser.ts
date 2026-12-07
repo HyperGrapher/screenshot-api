@@ -1,5 +1,10 @@
 import { Effect, type Scope } from 'effect';
-import { type Browser, type BrowserContext, chromium } from 'playwright-core';
+import {
+  type Browser,
+  type BrowserContext,
+  type BrowserContextOptions,
+  chromium,
+} from 'playwright-core';
 
 export class BrowserError extends Error {
   override readonly name = 'BrowserError';
@@ -20,10 +25,11 @@ export const launchBrowser = (
 /** One BrowserContext per job, always closed in the scope finalizer. */
 export const newContext = (
   browser: Browser,
+  options: BrowserContextOptions = {},
 ): Effect.Effect<BrowserContext, BrowserError, Scope.Scope> =>
   Effect.acquireRelease(
     Effect.tryPromise({
-      try: () => browser.newContext({ serviceWorkers: 'block' }),
+      try: () => browser.newContext({ ...options, serviceWorkers: 'block' }),
       catch: (cause) => new BrowserError('failed to create browser context', { cause }),
     }),
     (context) => Effect.promise(() => context.close()),

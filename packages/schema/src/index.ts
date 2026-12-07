@@ -4,4 +4,5 @@
  */
 export * from './engine';
 export * from './errors';
+export * from './job';
 export * from './render-options';

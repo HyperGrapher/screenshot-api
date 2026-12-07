@@ -5,27 +5,65 @@
  * browser) and launch the binary at CHROME_PATH (chrome-headless-shell in
  * production, the system Chrome locally and in CI).
  */
+export interface StorageConfig {
+  readonly endpoint: string;
+  readonly accessKeyId: string;
+  readonly secretAccessKey: string;
+  readonly bucket: string;
+  readonly region: string;
+}
+
 export interface WorkerConfig {
   readonly chromePath: string;
   readonly concurrency: number;
+  readonly port: number;
+  /** Shared bearer token the Go API sends (Flycast in production). */
+  readonly workerToken: string;
+  readonly storage: StorageConfig;
 }
 
 export class ConfigError extends Error {
   override readonly name = 'ConfigError';
 }
 
+function required(env: NodeJS.ProcessEnv, key: string, hint: string): string {
+  const v = env[key];
+  if (!v) throw new ConfigError(`${key} is not set; ${hint}`);
+  return v;
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): WorkerConfig {
-  const chromePath = env.CHROME_PATH;
-  if (!chromePath) {
-    throw new ConfigError(
-      'CHROME_PATH is not set; point it at a Chrome or chrome-headless-shell binary',
-    );
-  }
+  const chromePath = required(
+    env,
+    'CHROME_PATH',
+    'point it at a Chrome or chrome-headless-shell binary',
+  );
+  const workerToken = required(env, 'WORKER_TOKEN', "it must match the API's WORKER_TOKEN");
   const concurrency = Number(env.WORKER_CONCURRENCY ?? '1');
   if (!Number.isInteger(concurrency) || concurrency < 1) {
     throw new ConfigError(
       `WORKER_CONCURRENCY must be a positive integer, got ${env.WORKER_CONCURRENCY}`,
     );
   }
-  return { chromePath, concurrency };
+  const port = Number(env.WORKER_PORT ?? '8081');
+  if (!Number.isInteger(port) || port < 1 || port > 65_535) {
+    throw new ConfigError(`WORKER_PORT must be a port number, got ${env.WORKER_PORT}`);
+  }
+  return {
+    chromePath,
+    concurrency,
+    port,
+    workerToken,
+    storage: {
+      endpoint: env.R2_ENDPOINT ?? 'http://localhost:9000',
+      accessKeyId: required(env, 'R2_ACCESS_KEY_ID', 'the object store credentials are needed'),
+      secretAccessKey: required(
+        env,
+        'R2_SECRET_ACCESS_KEY',
+        'the object store credentials are needed',
+      ),
+      bucket: env.R2_BUCKET ?? 'screenshots',
+      region: env.R2_REGION ?? 'auto',
+    },
+  };
 }
