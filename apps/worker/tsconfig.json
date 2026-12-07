@@ -1,4 +1,4 @@
 {
   "extends": "@repo/config/tsconfig/library.json",
-  "include": ["src", "*.ts"]
+  "include": ["src", "spike", "*.ts"]
 }

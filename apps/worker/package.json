@@ -7,9 +7,11 @@
     "dev": "tsx watch src/main.ts",
     "start": "tsx src/main.ts",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "spike": "tsx spike/engines.ts"
   },
   "dependencies": {
+    "@ghostery/adblocker-playwright": "2.20.3",
     "@repo/schema": "workspace:*",
     "effect": "catalog:",
     "playwright-core": "1.65.2"
