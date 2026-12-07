@@ -76,5 +76,5 @@ FROM storage_targets
 WHERE id = $1 AND user_id = $2;
 
 -- name: InsertRequests :copyfrom
-INSERT INTO requests (user_id, api_key_id, created_at, source, target_host, engine, format, status, error_code, cache_hit, duration_ms, bytes, object_key)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13);
+INSERT INTO requests (user_id, api_key_id, created_at, source, target_host, format, status, error_code, cache_hit, duration_ms, bytes, object_key)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12);

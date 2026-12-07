@@ -8,7 +8,6 @@
     "start": "tsx --env-file-if-exists=../../.env src/main.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "spike": "tsx spike/engines.ts",
     "check:setup": "tsx --env-file-if-exists=../../.env src/doctor.ts"
   },
   "dependencies": {
@@ -25,7 +24,8 @@
     "@repo/schema": "workspace:*",
     "effect": "catalog:",
     "marked": "18.4.0",
-    "playwright-core": "1.65.2"
+    "playwright-core": "1.65.2",
+    "undici": "7.30.5"
   },
   "devDependencies": {
     "@repo/config": "workspace:*",

@@ -22,7 +22,6 @@ export default function RequestsPage() {
   const trpc = useTRPC();
   const [status, setStatus] = useState<'all' | 'ok' | 'error'>('all');
   const [cache, setCache] = useState<'all' | 'hit' | 'miss'>('all');
-  const [engine, setEngine] = useState('');
   const [host, setHost] = useState('');
   // Keyset pagination: the stack of `before` cursors of pages already visited.
   const [cursors, setCursors] = useState<string[]>([]);
@@ -32,7 +31,6 @@ export default function RequestsPage() {
     ...trpc.requests.list.queryOptions({
       status,
       cache,
-      engine: engine || undefined,
       host: host || undefined,
       before,
     }),
@@ -70,19 +68,6 @@ export default function RequestsPage() {
           <option value="hit">Cache hit</option>
           <option value="miss">Cache miss</option>
         </select>
-        <select
-          className={sel}
-          aria-label="Engine"
-          value={engine}
-          onChange={(e) => {
-            setEngine(e.target.value);
-            reset();
-          }}
-        >
-          <option value="">All engines</option>
-          <option value="chromium">chromium</option>
-          <option value="obscura">obscura</option>
-        </select>
         <Input
           className="h-8 w-48"
           placeholder="Filter by host"
@@ -101,7 +86,6 @@ export default function RequestsPage() {
           <TableRow>
             <TableHead>Time</TableHead>
             <TableHead>Target</TableHead>
-            <TableHead>Engine</TableHead>
             <TableHead>Status</TableHead>
             <TableHead>Duration</TableHead>
             <TableHead>Size</TableHead>
@@ -115,7 +99,6 @@ export default function RequestsPage() {
                 {r.targetHost ?? <span className="text-muted-foreground">{r.source}</span>}{' '}
                 <span className="text-muted-foreground text-xs">{r.format}</span>
               </TableCell>
-              <TableCell>{r.engine}</TableCell>
               <TableCell className="whitespace-nowrap">
                 <Badge variant={r.status < 400 ? 'secondary' : 'destructive'}>{r.status}</Badge>{' '}
                 {r.errorCode && <span className="text-xs">{r.errorCode}</span>}
@@ -127,7 +110,7 @@ export default function RequestsPage() {
           ))}
           {data && data.items.length === 0 && (
             <TableRow>
-              <TableCell colSpan={6} className="text-muted-foreground text-center">
+              <TableCell colSpan={5} className="text-muted-foreground text-center">
                 No requests match.
               </TableCell>
             </TableRow>

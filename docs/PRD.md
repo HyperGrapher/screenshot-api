@@ -47,7 +47,7 @@ The MVP covers clean captures, page control, the main output formats and async d
 | Clean capture | Ad, tracker, cookie-banner and chat-widget blocking; hide selectors | Custom blocklists per account |
 | Capture target | Viewport, full page with lazy-load scrolling, single element by selector | Clip rectangle |
 | Page control | Viewport size, device presets, device scale factor, dark mode, reduced motion, delay, wait for selector, click selector, inject CSS/JS, user agent, headers, cookies | Geolocation, timezone override |
-| Engines | `chromium` (default), `obscura` (lite) | Others behind the same interface |
+| Engine | Chromium (`chrome-headless-shell`) only | Other engines behind the `RenderEngine` interface |
 | Delivery | Sync binary response, 302 to presigned URL, async + webhook, upload to user's own S3/R2 | — |
 | Caching | Cache by normalized options with TTL; cache hits are free | — |
 | Auth | Access key header, signed GET URLs (HMAC-SHA256) | Key scopes, IP allowlists |
@@ -77,37 +77,22 @@ Go runs the API because it is light and I/O-bound; TypeScript runs the render wo
 | Public API | Go (`net/http` or chi), pgx + sqlc | \~20–30 MB memory, `singleflight`, can embed NATS |
 | Job transport | NATS JetStream, embedded in the Go process | No extra machine; durable async jobs; same design scales out later |
 | Render worker | Node + TypeScript, Playwright, `@ghostery/adblocker-playwright` | Mature blocking engine, cosmetic filtering, request interception |
-| Browser | `chrome-headless-shell` (default), Obscura (lite) | Chromium fidelity by default; low-memory option to compare |
+| Browser | `chrome-headless-shell` | Chromium fidelity: screenshot customers compare output with Chrome |
 | Storage | Cloudflare R2, private bucket, presigned URLs | Free egress; works without a domain |
 | Database | Neon Postgres; Drizzle owns migrations | Go reads the same tables through sqlc |
 | Monorepo | pnpm workspaces + Turborepo; Go module and Python package inside | One repo for Claude Code |
 
 **Contract rule:** `packages/schema` holds the render options in Zod. It exports JSON Schema (`z.toJSONSchema`) and an OpenAPI document. The Go API validates against the JSON Schema; the SDKs and the dashboard import the Zod types.
 
-## Render engines
+## Render engine
 
-Chromium (`chrome-headless-shell`) is the default because screenshot customers compare output with Chrome. [Obscura](https://github.com/h4ckf0r0day/obscura) is an opt-in `engine=obscura` lite mode: Apache 2.0, renders and paints, exports screenshots and PDF over CDP, and claims \~30 MB memory, but its maintainers say long-tail CSS and font rasterization can differ from Chromium.
+Chromium (`chrome-headless-shell`) is the only engine; it is what screenshot customers compare output with. Obscura was evaluated in Spike B and dropped (ADR 0007): there is no `engine` option. Rejected earlier: [Lightpanda](https://github.com/lightpanda-io/browser) has no graphical rendering engine, and [Kitesurf](https://github.com/cloudflare/kitesurf) is experimental.
 
-Rejected: [Lightpanda](https://github.com/lightpanda-io/browser) has no graphical rendering engine. [Kitesurf](https://github.com/cloudflare/kitesurf) is experimental and warns against opening untrusted sites when self-hosted.
+The worker keeps a small `RenderEngine` interface (`start`, `render(job, guard)`, `healthy`, `stop`) so tests can fake the browser and another engine could be added later.
 
-**Engine interface (worker)**
-
-```ts
-interface RenderEngine {
-  name: 'chromium' | 'obscura';
-  start(): Effect<void, EngineError>;
-  render(job: RenderJob, guard: NetworkGuard): Effect<RenderResult, RenderError>;
-  health(): Effect<EngineHealth>;
-  stop(): Effect<void>;
-}
-```
-
-- Each engine declares which options it supports. The API rejects unsupported options for the chosen engine with `400 option_not_supported_by_engine`.
-- Chromium: one browser process, a new `BrowserContext` per job, recycled after N jobs or an RSS threshold.
-- Obscura: connect over CDP. If Playwright's `connectOverCDP` fails, use Puppeteer for this engine only.
-- The playground has a side-by-side compare view: same URL, both engines, render time and peak memory shown.
-
-**Spike before committing (1 day):** render 20 representative sites with both engines (SPA, cookie wall, font-heavy page, CSS grid, lazy loading). Confirm Ghostery blocking, cosmetic filtering and `route()` interception all work over Obscura's CDP.
+- One browser process, a new `BrowserContext` per job, closed by an Effect `Scope` finalizer; the browser is relaunched if it dies.
+- Recycling after N jobs or an RSS threshold is not implemented yet.
+- The playground's compare view renders the same options with and without the blockers, so a reviewer can see what clean capture removed.
 
 ## Public API design
 
@@ -121,7 +106,7 @@ One render endpoint accepts GET (query string, signable for `<img>` tags) and PO
 | `GET /v1/usage` | Current period usage and limits |
 | `GET /healthz`, `GET /readyz` | Liveness and readiness |
 
-**Core options** (full list lives in `packages/schema`): `url` | `html` | `markdown` (exactly one), `engine`, `format`, `image_quality`, `viewport_width`, `viewport_height`, `device_scale_factor`, `device`, `full_page`, `selector`, `hide_selectors`, `block_ads`, `block_cookie_banners`, `block_chats`, `dark_mode`, `reduced_motion`, `delay`, `wait_for_selector`, `click_selector`, `styles`, `scripts`, `user_agent`, `headers`, `cookies`, `cache`, `cache_ttl`, `response_type` (`binary` | `json` | `redirect`), `async`, `webhook_url`, `storage` (user's S3/R2 target), `timeout`.
+**Core options** (full list lives in `packages/schema`): `url` | `html` | `markdown` (exactly one), `format`, `image_quality`, `viewport_width`, `viewport_height`, `device_scale_factor`, `device`, `full_page`, `selector`, `hide_selectors`, `block_ads`, `block_cookie_banners`, `block_chats`, `dark_mode`, `reduced_motion`, `delay`, `wait_for_selector`, `click_selector`, `styles`, `scripts`, `user_agent`, `headers`, `cookies`, `cache`, `cache_ttl`, `response_type` (`binary` | `json` | `redirect`), `async`, `webhook_url`, `storage` (user's S3/R2 target), `timeout`.
 
 **Authentication**
 
@@ -134,7 +119,7 @@ One render endpoint accepts GET (query string, signable for `<img>` tags) and PO
 
 | HTTP | Codes |
 | --- | --- |
-| 400 | `invalid_options`, `option_not_supported_by_engine` |
+| 400 | `invalid_options` |
 | 401 / 403 | `missing_access_key`, `invalid_access_key`, `invalid_signature`, `signature_expired` |
 | 422 | `navigation_failed`, `selector_not_found`, `blocked_destination` |
 | 429 | `rate_limited`, `quota_exceeded` (with `Retry-After`) |
@@ -180,7 +165,7 @@ Every render, sync or async, becomes a job in NATS JetStream inside the Go API. 
 Every render lands in a private R2 bucket, and that object doubles as the cache entry. Clients receive short-lived presigned URLs, so no public bucket or custom domain is needed. Cloudflare's [r2.dev development URL](https://developers.cloudflare.com/r2/platform/limits/) is rate-limited and meant for non-production traffic, so the demo avoids it.
 
 - **Object key:** `renders/{account_id}/{cache_key}.{ext}`.
-- **Cache key:** `sha256(engine + canonical JSON of normalized options)`. Normalization sorts keys, drops defaults and excludes non-visual options (`cache`, `cache_ttl`, `response_type`, `async`, `webhook_url`, `signature`, `expires`).
+- **Cache key:** `sha256(canonical JSON of normalized options)`. Normalization sorts keys, drops defaults and excludes non-visual options (`cache`, `cache_ttl`, `response_type`, `async`, `webhook_url`, `signature`, `expires`).
 - **Freshness:** object metadata stores `created_at` and `ttl`; a hit is fresh when `now < created_at + ttl`. Default TTL 1 day, max 30 days.
 - **Lookup:** `HeadObject` before rendering. A Class B operation, well within the free 10M/month.
 - **Presigned URLs:** 15-minute expiry by default, signed with R2's S3-compatible SigV4.
@@ -199,7 +184,7 @@ Drizzle defines and migrates every table in `packages/db`; better-auth's tables 
 | `plans` | `id`, `name`, `monthly_quota`, `rate_per_minute`, `max_concurrency`, `features` (jsonb) | Seed |
 | `subscriptions` | `user_id`, `plan_id`, `period_start`, `period_end` | Seed |
 | `usage_counters` | `user_id`, `period_start`, `renders`, `cache_hits`, `failures` | API batcher (upsert) |
-| `requests` | `id`, `user_id`, `api_key_id`, `created_at`, `source` (url/html/markdown), `target_host`, `engine`, `format`, `status`, `error_code`, `cache_hit`, `duration_ms`, `bytes`, `object_key` | API batcher |
+| `requests` | `id`, `user_id`, `api_key_id`, `created_at`, `source` (url/html/markdown), `target_host`, `format`, `status`, `error_code`, `cache_hit`, `duration_ms`, `bytes`, `object_key` | API batcher |
 | `jobs` | `id`, `user_id`, `status`, `options` (jsonb), `result_key`, `error_code`, `webhook_url`, `created_at`, `finished_at` | API (async jobs only) |
 | `webhook_deliveries` | `id`, `job_id`, `attempt`, `status_code`, `response_ms`, `error`, `created_at`, `next_attempt_at` | Webhook dispatcher |
 | `storage_targets` | `id`, `user_id`, `kind` (s3/r2), `endpoint`, `bucket`, `region`, `credentials_enc` | Dashboard |
@@ -250,7 +235,7 @@ The playground is the centerpiece: reviewers build a render with a form, see the
 | Docs `/docs` | Option reference generated from `packages/schema`, auth and signing guide, SDK and MCP setup |
 | Login `/login` | better-auth email + password; demo credentials hint |
 | Overview `/app` | Usage this period vs quota, renders per day, cache hit rate, p50/p95 render time, recent requests |
-| Playground `/app/playground` | Option builder (Zustand store), engine toggle, side-by-side compare, preview, timings, code snippets, signed URL generator |
+| Playground `/app/playground` | Option builder (Zustand store), side-by-side compare (blocking on/off), preview, timings, code snippets, signed URL generator |
 | API keys `/app/keys` | Create (secret shown once), rename, revoke, last used |
 | Requests `/app/requests` | Filterable log: time, target host, options, status, cache hit, duration; open result |
 | Jobs and webhooks `/app/jobs` | Async jobs and every webhook delivery attempt |
@@ -295,7 +280,7 @@ Three deployables: the dashboard on Vercel, the API on Fly (always on, small), a
 | --- | --- | --- | --- |
 | `web` | Vercel Hobby, `*.vercel.app` | Serverless | Neon via `neon-http` driver |
 | `api` | Fly app, public `*.fly.dev` | shared-cpu-1x, 256–512 MB, `min_machines_running = 1` | Embedded NATS; 1 GB volume for JetStream |
-| `worker` | Fly app, Flycast only (no public IP) | shared-cpu-1x, 1–2 GB (Chromium) or 512 MB (Obscura only) | `auto_stop_machines = "stop"`, `auto_start_machines = true` |
+| `worker` | Fly app, Flycast only (no public IP) | shared-cpu-1x, 1–2 GB | `auto_stop_machines = "stop"`, `auto_start_machines = true` |
 | Database | [Neon Free](https://neon.com/docs/introduction/plans) | 0.25 CU, scale to zero | Off the hot path |
 | Storage | [R2 free tier](https://developers.cloudflare.com/r2/pricing/) | Private bucket | 7-day lifecycle rule |
 
@@ -310,7 +295,7 @@ Three deployables: the dashboard on Vercel, the API on Fly (always on, small), a
 | `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET` | api, worker |
 | `WORKER_URL` (Flycast, e.g. `http://worker.flycast`), `WORKER_TOKEN` | api, worker |
 | `NATS_STORE_DIR` | api |
-| `ENGINES_ENABLED` (`chromium,obscura`), `WORKER_CONCURRENCY` | worker |
+| `WORKER_CONCURRENCY` | worker |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS` | api, worker |
 
 **Local development:** `docker compose up` runs Postgres, MinIO (S3-compatible stand-in for R2) and the worker image; the Go API runs with `air` for reload; Next with `pnpm dev`.
@@ -334,7 +319,7 @@ One GitHub repo, pnpm workspaces + Turborepo for the TypeScript packages, with t
 ├─ apps/
 │  ├─ web/            Next.js dashboard + landing + docs (shadcn/ui, tRPC, better-auth)
 │  ├─ api/            Go API (go.mod), embedded NATS, sqlc queries
-│  └─ worker/         Node/TS render worker (Playwright, Effect, engines/)
+│  └─ worker/         Node/TS render worker (Playwright, Effect)
 ├─ packages/
 │  ├─ schema/         Zod options + errors → JSON Schema + OpenAPI
 │  ├─ db/             Drizzle schema, migrations, seed
@@ -370,7 +355,7 @@ The first working milestone is a vertical slice: a signed GET request returns a 
 
 1. **Phase 0 — Monorepo and spikes**
    - Scaffold the layout, CI and `CLAUDE.md` files; docker compose with Postgres + MinIO.
-   - Spike A: UI stack in Next (resolved: shadcn/ui on Base UI). Spike B: Chromium vs Obscura on 20 sites.
+   - Spike A: UI stack in Next (resolved: shadcn/ui on Base UI). Spike B: Chromium vs Obscura on 20 sites (Obscura dropped, ADR 0007).
    - Done when: CI is green, both spikes are written up as ADRs.
 2. **Phase 1 — Vertical slice**
    - `packages/schema` (core options), Drizzle schema + seed, Go `GET /v1/take` with header auth, embedded NATS, worker with Chromium, R2 upload, binary response.
@@ -398,9 +383,8 @@ The first working milestone is a vertical slice: a signed GET request returns a 
 
 | Risk | Impact | Mitigation |
 | --- | --- | --- |
-| Chromium worker exceeds Fly's monthly credit | Small monthly bill | Auto-stop worker; concurrency 1–2; Obscura-only fallback on 512 MB |
+| Chromium worker exceeds Fly's monthly credit | Small monthly bill | Auto-stop worker; concurrency 1–2 |
 | Worker cold start after idle | First render slow | "Warming up" state in the playground; keep-warm ping during interviews |
-| Obscura fidelity or CDP gaps | Lite engine unreliable | Spike first; keep it opt-in; per-engine supported options |
 | ~~StyleX plugin incompatible with the Next bundler~~ | Resolved | Switched to shadcn/ui on Base UI (ADR 0002) |
 | Neon free compute exhausted | Dashboard and key lookups fail | Cached keys, batched writes, no queue polling in Postgres |
 | SSRF bypass | Internal network exposure | Guard on every request, IP pinning, dedicated test suite |

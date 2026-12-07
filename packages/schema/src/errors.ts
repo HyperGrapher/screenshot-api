@@ -3,7 +3,6 @@ import { z } from 'zod';
 /** Error codes returned by the public API (PRD: "Public API design" → Errors). */
 export const ERROR_STATUS = {
   invalid_options: 400,
-  option_not_supported_by_engine: 400,
   missing_access_key: 401,
   invalid_access_key: 401,
   invalid_signature: 403,

@@ -34,7 +34,6 @@ function fakeEngine(
   >,
 ): RenderEngine {
   return {
-    name: 'chromium',
     start: async () => {},
     stop: async () => {},
     healthy: () => true,

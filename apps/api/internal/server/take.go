@@ -145,7 +145,7 @@ func (s *server) take(w http.ResponseWriter, r *http.Request, parse func() (opti
 		return
 	}
 	entry.Source, entry.TargetHost = sourceOf(opts)
-	entry.Engine, entry.Format = opts.String("engine"), opts.String("format")
+	entry.Format = opts.String("format")
 	cacheKey, err := opts.CacheKey()
 	if err != nil {
 		log.Error("cache key", "err", err)
@@ -171,7 +171,7 @@ func (s *server) take(w http.ResponseWriter, r *http.Request, parse func() (opti
 		return
 	}
 	objectKey := objectKeyFor(key.UserID, cacheKey, opts)
-	log = log.With("trace_id", trace.SpanContextFromContext(ctx).TraceID().String(), "user_id", key.UserID, "engine", opts.String("engine"), "cache_key", cacheKey)
+	log = log.With("trace_id", trace.SpanContextFromContext(ctx).TraceID().String(), "user_id", key.UserID, "cache_key", cacheKey)
 
 	if opts.Bool("async") {
 		s.accept(w, reqID, key, opts, log)
@@ -258,7 +258,7 @@ func (s *server) render(ctx context.Context, key auth.Key, opts options.Options,
 
 	telemetry.RecordCache(ctx, false)
 	led := false
-	fctx, flightSpan := telemetry.Start(ctx, "render", attribute.String("engine", opts.String("engine")))
+	fctx, flightSpan := telemetry.Start(ctx, "render", attribute.String("format", opts.String("format")))
 	defer flightSpan.End()
 	v, err, _ := s.flight.Do(objectKey, func() (any, error) {
 		led = true
@@ -277,10 +277,10 @@ func (s *server) render(ctx context.Context, key auth.Key, opts options.Options,
 			Deadline:   s.Now().Add(timeout),
 		})
 		if err != nil {
-			telemetry.RecordRender(ctx, opts.String("engine"), "error", time.Since(began))
+			telemetry.RecordRender(ctx, "error", time.Since(began))
 			return nil, err
 		}
-		telemetry.RecordRender(ctx, opts.String("engine"), "ok", time.Since(began))
+		telemetry.RecordRender(ctx, "ok", time.Since(began))
 		return rendered{key: res.Key, size: res.Size, mime: res.Mime, timings: res.Timings}, nil
 	})
 	if err != nil {

@@ -5,11 +5,14 @@ import type { RenderOutput } from '../engine';
 import { RenderError } from '../errors';
 import type { NetworkGuard, Verdict } from '../guard';
 import { renderMarkdown } from '../markdown';
+import { blockedCause, type Fetcher } from '../pinned-fetch';
 import { elementShot, MIME, pageShot, pdf } from './output';
 import { loadLazyContent, preparePage } from './page-control';
 
 export interface CaptureDeps {
   readonly guard: NetworkGuard;
+  /** Connects only to addresses the guard vetted at connect time (ADR 0005). */
+  readonly fetcher: Fetcher;
   /** Ghostery blocker for this job, if any. */
   readonly blocker: PlaywrightBlocker | undefined;
   readonly log: (msg: string, extra?: Record<string, unknown>) => void;
@@ -109,6 +112,29 @@ function navigationMessage(cause: unknown): string {
   return 'The page could not be loaded.';
 }
 
+const HOP_BY_HOP = new Set([
+  'host',
+  'connection',
+  'keep-alive',
+  'proxy-connection',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
+  'content-length',
+]);
+
+/** The body was decoded by the fetcher, so the encoding and length headers no longer apply. */
+function toFulfillHeaders(headers: Array<[string, string]>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of headers) {
+    if (HOP_BY_HOP.has(k) || k === 'content-encoding') continue;
+    // Playwright takes repeated headers (set-cookie) as one value separated by newlines.
+    out[k] = k in out ? `${out[k]}\n${v}` : v;
+  }
+  return out;
+}
+
 /** PRD: every redirect hop is re-checked by the guard, and chains are capped. */
 const MAX_REDIRECTS = 10;
 
@@ -161,14 +187,19 @@ export async function capture(
     let url = request.url();
     try {
       for (let hop = 0; ; hop++) {
-        const response = await route.fetch({
-          url,
-          maxRedirects: 0,
-          timeout: Math.max(1_000, remainingMs()),
+        const response = await deps.fetcher.fetch(url, {
+          method: request.method(),
+          headers: await outgoingHeaders(request, url),
+          body: request.postDataBuffer(),
+          timeoutMs: Math.max(1_000, remainingMs()),
         });
-        const location = response.headers().location;
-        if (!(response.status() >= 300 && response.status() < 400 && location)) {
-          return route.fulfill({ response });
+        const location = response.headers.find(([k]) => k === 'location')?.[1];
+        if (!(response.status >= 300 && response.status < 400 && location)) {
+          return route.fulfill({
+            status: response.status,
+            headers: toFulfillHeaders(response.headers),
+            body: response.body,
+          });
         }
         const target = new URL(location, url).toString();
         const next = await deps.guard.check(target);
@@ -180,9 +211,27 @@ export async function capture(
         if (hop >= MAX_REDIRECTS) return route.abort('failed');
         url = target;
       }
-    } catch {
+    } catch (e) {
+      // The connection was refused at connect time: the name now resolves somewhere internal.
+      const blocked = blockedCause(e);
+      if (blocked)
+        return abortRoute(request, { ok: false, kind: 'blocked', reason: blocked.reason }, route);
       return route.abort('failed');
     }
+  };
+
+  /** What the browser would have sent: its own headers, the context's cookies, extra headers and UA. */
+  const outgoingHeaders = async (
+    request: Request,
+    url: string,
+  ): Promise<Record<string, string>> => {
+    const h: Record<string, string> = {};
+    for (const [k, v] of Object.entries(request.headers())) if (!HOP_BY_HOP.has(k)) h[k] = v;
+    for (const [k, v] of Object.entries(o.headers ?? {})) h[k.toLowerCase()] = v;
+    if (o.user_agent) h['user-agent'] = o.user_agent;
+    const cookies = await context.cookies(url);
+    if (cookies.length > 0) h.cookie = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
+    return h;
   };
   // Order matters: Playwright runs the most recently registered route first, and Ghostery's
   // handler ends the chain with continue(). The guard therefore goes on the page AFTER Ghostery so

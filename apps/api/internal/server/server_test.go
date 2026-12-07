@@ -192,7 +192,7 @@ func TestMissThenHit(t *testing.T) {
 	if !strings.HasPrefix(job.ObjectKey, "renders/u1/") || !strings.HasSuffix(job.ObjectKey, ".png") {
 		t.Fatalf("object key %q", job.ObjectKey)
 	}
-	if job.Options["engine"] != "chromium" || job.TTLSeconds != 3600 || time.Until(job.Deadline) > 31*time.Second {
+	if job.TTLSeconds != 3600 || time.Until(job.Deadline) > 31*time.Second {
 		t.Fatalf("job %+v", job)
 	}
 	second := get(h, "/v1/take?access_key=ak_demo&url=https://example.com&format=png&response_type=binary")
@@ -722,7 +722,7 @@ func TestResumeRestartsUnfinishedJobs(t *testing.T) {
 	api, mj, fj, nt := asyncSetup(t)
 	j, _ := mj.Create(context.Background(), async.Job{
 		UserID: "u1", APIKeyID: "k1", WebhookURL: "https://hooks.example/x",
-		Options: map[string]any{"url": "https://example.com", "format": "png", "engine": "chromium", "timeout": float64(5), "cache": true},
+		Options: map[string]any{"url": "https://example.com", "format": "png", "timeout": float64(5), "cache": true},
 	})
 	api.Resume(context.Background())
 	api.Wait()
@@ -901,7 +901,7 @@ func TestRequestLogRecordsAuthenticatedRequests(t *testing.T) {
 	if !hit.CacheHit || hit.Status != 200 {
 		t.Fatalf("hit row %+v", hit)
 	}
-	if bad.Status != 400 || bad.ErrorCode != "invalid_options" || bad.Engine != "unknown" {
+	if bad.Status != 400 || bad.ErrorCode != "invalid_options" {
 		t.Fatalf("invalid row %+v", bad)
 	}
 }

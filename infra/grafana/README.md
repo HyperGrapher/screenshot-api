@@ -1,7 +1,7 @@
 # Grafana dashboard
 
 `dashboard.json` charts the metrics both services export over OTLP: request rate and latency, cache
-hit ratio, renders by engine and outcome, queue wait, worker step durations and the 5xx ratio.
+hit ratio, renders by outcome, queue wait, worker step durations and the 5xx ratio.
 
 1. Point both services at an OTLP endpoint (a free Grafana Cloud stack works):
    `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS` (see `.env.example`).

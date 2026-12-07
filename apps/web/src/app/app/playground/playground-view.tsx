@@ -75,7 +75,13 @@ export function PlaygroundView({ apiUrl }: { apiUrl: string }) {
   const [other, setOther] = useState<Result>();
 
   const params = toParams(values);
-  const otherEngine = (values.engine ?? 'chromium') === 'chromium' ? 'obscura' : 'chromium';
+  // The compare view shows what the clean-capture blockers removed: same options, blocking off.
+  const rawParams = {
+    ...params,
+    block_ads: 'false',
+    block_cookie_banners: 'false',
+    block_chats: 'false',
+  };
 
   const render = useMutation(trpc.playground.render.mutationOptions());
   const sign = useMutation(trpc.playground.signUrl.mutationOptions());
@@ -85,7 +91,7 @@ export function PlaygroundView({ apiUrl }: { apiUrl: string }) {
     setOther(undefined);
     try {
       const jobs = [render.mutateAsync({ params })];
-      if (compare) jobs.push(render.mutateAsync({ params: { ...params, engine: otherEngine } }));
+      if (compare) jobs.push(render.mutateAsync({ params: rawParams }));
       const [a, b] = (await Promise.all(jobs)) as [Result, Result | undefined];
       setMain(a);
       setOther(b);
@@ -152,18 +158,6 @@ export function PlaygroundView({ apiUrl }: { apiUrl: string }) {
           )}
           <div className="grid grid-cols-2 gap-2">
             <div className="grid gap-1.5">
-              <Label htmlFor="pg-engine">Engine</Label>
-              <select
-                id="pg-engine"
-                className={sel}
-                value={values.engine ?? 'chromium'}
-                onChange={(e) => set('engine', e.target.value)}
-              >
-                <option value="chromium">chromium</option>
-                <option value="obscura">obscura</option>
-              </select>
-            </div>
-            <div className="grid gap-1.5">
               <Label htmlFor="pg-format">Format</Label>
               <select
                 id="pg-format"
@@ -188,7 +182,7 @@ export function PlaygroundView({ apiUrl }: { apiUrl: string }) {
           {flag('block_cookie_banners', 'Block cookie banners')}
           {flag('cache', 'Cache result')}
           <div className="flex items-center justify-between gap-2">
-            <Label htmlFor="pg-compare">Compare engines</Label>
+            <Label htmlFor="pg-compare">Compare with blocking off</Label>
             <Switch id="pg-compare" checked={compare} onCheckedChange={setCompare} />
           </div>
           <Button onClick={run} disabled={render.isPending}>
@@ -206,11 +200,11 @@ export function PlaygroundView({ apiUrl }: { apiUrl: string }) {
             {compare ? (
               <div className="grid gap-4 lg:grid-cols-2">
                 <div>
-                  <p className="mb-2 text-sm font-medium">{values.engine ?? 'chromium'}</p>
+                  <p className="mb-2 text-sm font-medium">With blocking</p>
                   <Preview r={main} />
                 </div>
                 <div>
-                  <p className="mb-2 text-sm font-medium">{otherEngine}</p>
+                  <p className="mb-2 text-sm font-medium">Without blocking</p>
                   <Preview r={other} />
                 </div>
               </div>

@@ -34,7 +34,6 @@ func (r iteratorForInsertRequests) Values() ([]interface{}, error) {
 		r.rows[0].CreatedAt,
 		r.rows[0].Source,
 		r.rows[0].TargetHost,
-		r.rows[0].Engine,
 		r.rows[0].Format,
 		r.rows[0].Status,
 		r.rows[0].ErrorCode,
@@ -50,5 +49,5 @@ func (r iteratorForInsertRequests) Err() error {
 }
 
 func (q *Queries) InsertRequests(ctx context.Context, arg []InsertRequestsParams) (int64, error) {
-	return q.db.CopyFrom(ctx, []string{"requests"}, []string{"user_id", "api_key_id", "created_at", "source", "target_host", "engine", "format", "status", "error_code", "cache_hit", "duration_ms", "bytes", "object_key"}, &iteratorForInsertRequests{rows: arg})
+	return q.db.CopyFrom(ctx, []string{"requests"}, []string{"user_id", "api_key_id", "created_at", "source", "target_host", "format", "status", "error_code", "cache_hit", "duration_ms", "bytes", "object_key"}, &iteratorForInsertRequests{rows: arg})
 }

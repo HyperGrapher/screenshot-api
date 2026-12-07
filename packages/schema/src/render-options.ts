@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import { DEFAULT_ENGINE, Engine } from './engine';
 
 /** Hard limits (PRD: "Security" → Limits). Shared with the worker. */
 export const LIMITS = {
@@ -61,7 +60,6 @@ export const RenderOptionsObject = z
       .describe('Markdown to render as a styled page.'),
 
     // --- output ---
-    engine: Engine.default(DEFAULT_ENGINE).describe('Render engine.'),
     format: Format.default('png'),
     image_quality: z.number().int().min(1).max(100).default(80).describe('jpeg/webp quality.'),
     pdf_paper_format: z.enum(['A3', 'A4', 'Letter', 'Legal']).default('A4'),

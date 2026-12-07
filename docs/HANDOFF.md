@@ -231,3 +231,9 @@ Phase 4 is complete (done-criteria: 20 concurrent identical requests = 1 render;
 - [x] README with architecture diagram and the trace image.
 - Not verified: OTLP export to a real backend (Grafana Cloud), the dashboard in a live Grafana, the workflow on GitHub, the R2 purge.
 - Open: sampling, a Grafana screenshot for the README, finer worker spans (blocking, encode), reset time/contents (PRD open question).
+
+## Chromium only and IP pinning
+
+- **Obscura cancelled** (ADR 0007). Gone: the `engine` option, `option_not_supported_by_engine`, the engine in the cache key and metrics, `requests.engine` (migration `0002`: **run `pnpm --filter @repo/db migrate`**), the playground engine select (compare now means blocking on/off) and the Obscura spike. Earlier sections that mention Obscura are history.
+- **IP pinning done** (ADR 0005 update). The guard route fetches through `apps/worker/src/pinned-fetch.ts` (undici); the socket lookup calls `guard.resolvePinned` at connect time, so the connection only goes to vetted addresses. A rebinding resolver test and a "cookies set by responses survive" test were added. Verified against real HTTPS sites (example.com, Wikipedia, GitHub) and `169.254.169.254` is still refused.
+- Still open from the security list: WebSockets are not routed by Playwright's `route` (unchanged).

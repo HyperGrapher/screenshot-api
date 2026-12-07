@@ -97,6 +97,15 @@ describe.skipIf(!chromePath)('capture features (CHROME_PATH)', () => {
           ),
         );
       }
+      if (url === '/sets-cookie') {
+        res.setHeader('Content-Type', 'text/html');
+        res.setHeader('Set-Cookie', ['seen=1; Path=/', 'other=2; Path=/']);
+        return res.end(
+          page(
+            '<div id="d" style="width:100px;height:100px;background:#c00"></div><script>if(document.cookie.includes("seen=1")&&document.cookie.includes("other=2"))d.style.background="#00a000"</script>',
+          ),
+        );
+      }
       if (url === '/csp') {
         res.setHeader('Content-Type', 'text/html');
         res.setHeader(
@@ -331,6 +340,11 @@ describe.skipIf(!chromePath)('capture features (CHROME_PATH)', () => {
       expect(near(rgb(plain.bytes, 50, 50), RED)).toBe(true);
     }, 30_000);
 
+    it('lets the page keep cookies set by responses (several Set-Cookie headers)', async () => {
+      const out = await run({ url: u('/sets-cookie') });
+      expect(near(rgb(out.bytes, 50, 50), GREEN)).toBe(true);
+    }, 30_000);
+
     it('requires a cookie domain when there is no URL', async () => {
       const e = await fails(run({ html: '<p>x</p>', cookies: [{ name: 'a', value: 'b' }] }));
       expect(e.code).toBe('invalid_options');
@@ -374,6 +388,19 @@ describe.skipIf(!chromePath)('capture features (CHROME_PATH)', () => {
     const fixtureOnly: NetworkGuard = {
       check: async (url) => (url.startsWith(base) ? { ok: true } : real.check(url)),
     };
+
+    it('refuses a name that resolves to a public address for the check and an internal one for the connection (DNS rebinding)', async () => {
+      // First lookup (the guard's check) says public; the connection's lookup says loopback.
+      let calls = 0;
+      const rebinding = createGuard(async () =>
+        ++calls === 1 ? ['93.184.216.34'] : ['127.0.0.1'],
+      );
+      const port = new URL(base).port;
+      const err = await fails(run({ url: `http://rebind.test:${port}/boxes` }, rebinding));
+      expect(err.code).toBe('blocked_destination');
+      expect(calls).toBeGreaterThanOrEqual(2);
+      expect(seen.some((r) => String(r.headers.host).startsWith('rebind.test'))).toBe(false);
+    }, 30_000);
 
     it('blocks a redirect to a private address with blocked_destination', async () => {
       const err = await fails(run({ url: u('/to-metadata') }, fixtureOnly));

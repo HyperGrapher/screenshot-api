@@ -6,10 +6,7 @@ from .signing import canonical_query, sign_query, verify_webhook
 
 __version__ = "0.0.0"
 
-ENGINES = ("chromium", "obscura")
-
 __all__ = [
-    "ENGINES",
     "AsyncClient",
     "Client",
     "RenderOptions",

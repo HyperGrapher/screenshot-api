@@ -288,7 +288,6 @@ type InsertRequestsParams struct {
 	CreatedAt  pgtype.Timestamptz
 	Source     string
 	TargetHost pgtype.Text
-	Engine     string
 	Format     string
 	Status     int32
 	ErrorCode  pgtype.Text

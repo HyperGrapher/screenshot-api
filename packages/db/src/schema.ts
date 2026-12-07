@@ -136,7 +136,6 @@ export const requests = pgTable(
     /** url | html | markdown */
     source: text('source').notNull(),
     targetHost: text('target_host'),
-    engine: text('engine').notNull(),
     format: text('format').notNull(),
     status: integer('status').notNull(),
     errorCode: text('error_code'),

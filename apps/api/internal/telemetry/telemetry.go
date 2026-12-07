@@ -127,8 +127,8 @@ func RecordRequest(ctx context.Context, route string, status int, d time.Duratio
 }
 
 // RecordRender records an uncached render's outcome and duration.
-func RecordRender(ctx context.Context, engine, outcome string, d time.Duration) {
-	attrs := metric.WithAttributes(attribute.String("engine", engine), attribute.String("outcome", outcome))
+func RecordRender(ctx context.Context, outcome string, d time.Duration) {
+	attrs := metric.WithAttributes(attribute.String("outcome", outcome))
 	must(meter().Int64Counter("screenshot.renders", metric.WithDescription("Uncached renders"))).Add(ctx, 1, attrs)
 	must(meter().Float64Histogram("screenshot.render.duration", metric.WithUnit("ms"))).
 		Record(ctx, float64(d)/float64(time.Millisecond), attrs)

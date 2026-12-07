@@ -94,11 +94,13 @@ export function createWorkerServer(deps: ServerDeps): Server {
       {
         kind: SpanKind.SERVER,
         startTime: startedAt,
-        attributes: { job_id: job.job_id, engine: job.options.engine, format: job.options.format },
+        attributes: { job_id: job.job_id, format: job.options.format },
       },
       extractContext(req.headers),
     );
-    const traceId = span.spanContext().traceId;
+    // All zeros means tracing is off; leave trace_id out of the logs then.
+    const rawTraceId = span.spanContext().traceId;
+    const traceId = /^0+$/.test(rawTraceId) ? undefined : rawTraceId;
     try {
       const out = await Effect.runPromise(
         deps.engine.render(job, deps.guard).pipe(Effect.timeout(remainingMs)),
@@ -132,7 +134,7 @@ export function createWorkerServer(deps: ServerDeps): Server {
       recordSteps(span, startedAt, result.timings ?? {});
       span.setAttribute('bytes', result.size);
       span.end(startedAt + (result.timings?.total_ms ?? 0));
-      recordRender(job.options.engine, 'ok', result.timings?.total_ms ?? 0);
+      recordRender('ok', result.timings?.total_ms ?? 0);
       for (const [step, ms] of Object.entries(result.timings ?? {})) recordStep(step, ms);
       log('rendered', {
         job_id: job.job_id,
@@ -145,7 +147,7 @@ export function createWorkerServer(deps: ServerDeps): Server {
       const code = e instanceof RenderError ? e.code : 'internal_error';
       failSpan(span, code);
       span.end();
-      recordRender(job.options.engine, 'error', performance.now() - started);
+      recordRender('error', performance.now() - started);
       if (e instanceof RenderError) {
         log('render failed', { job_id: job.job_id, trace_id: traceId, code: e.code });
         return fail(res, e.code, e.message);

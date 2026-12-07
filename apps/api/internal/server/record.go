@@ -58,7 +58,7 @@ func (s *server) logged(h http.HandlerFunc) http.HandlerFunc {
 			e.Status = http.StatusOK
 		}
 		e.DurationMs = int(time.Since(start) / time.Millisecond)
-		for _, f := range []*string{&e.Source, &e.Engine, &e.Format} {
+		for _, f := range []*string{&e.Source, &e.Format} {
 			if *f == "" {
 				*f = "unknown"
 			}

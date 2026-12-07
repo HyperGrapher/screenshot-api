@@ -32,7 +32,7 @@ func TestDefaultsAndCoercion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if o.String("engine") != "chromium" || o.String("format") != "png" || o.Float("viewport_height") != 800 {
+	if o.String("format") != "png" || o.Float("viewport_height") != 800 {
 		t.Fatalf("defaults missing: %v", o)
 	}
 	if !o.Bool("full_page") || o.Float("viewport_width") != 800 || !o.Bool("block_ads") {
@@ -215,7 +215,6 @@ func TestCacheKey(t *testing.T) {
 		"url=https://example.com&full_page=true",
 		"url=https://example.com&viewport_width=1281",
 		"url=https://example.org",
-		"url=https://example.com&engine=obscura",
 		"url=https://example.com&format=jpeg",
 	}
 	seen := map[string]string{base: "base"}

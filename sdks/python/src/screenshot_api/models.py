@@ -11,11 +11,6 @@ from pydantic import BaseModel, ConfigDict, Field, RootModel, StringConstraints
 from typing_extensions import TypeAliasType
 
 
-class Engine(StrEnum):
-    chromium = 'chromium'
-    obscura = 'obscura'
-
-
 class Format(StrEnum):
     png = 'png'
     jpeg = 'jpeg'
@@ -85,7 +80,6 @@ class RenderOptions(BaseModel):
             min_length=1,
         ),
     ] = None
-    engine: Annotated[Engine | None, Field(description='Render engine.')] = 'chromium'
     format: Format | None = 'png'
     image_quality: Annotated[
         int | None, Field(description='jpeg/webp quality.', ge=1, le=100)

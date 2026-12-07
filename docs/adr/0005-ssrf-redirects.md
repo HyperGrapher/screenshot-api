@@ -29,6 +29,26 @@ redirect-to-private, multi-hop chains, subresource chains and the hop cap.
   downloads matter.
 - Ghostery's own route is still registered (cosmetic filtering needs `enableBlockingInPage`) but is
   never reached because the guard route does not fall back for http(s).
-- Still open: IP pinning. The guard resolves a name and Chromium/Playwright resolve it again, so a
-  rebinding answer between the two lookups is a residual TOCTOU. Mitigated today by blocking when
-  any answer is private. A real fix needs a resolver-controlled transport.
+- IP pinning: see below.
+
+## Update: IP pinning (done)
+
+The residual TOCTOU (the guard resolves a name, the connection resolves it again) is closed:
+
+- The guard route no longer uses Playwright's `route.fetch`. It uses an undici client
+  (`apps/worker/src/pinned-fetch.ts`) whose socket `lookup` calls `guard.resolvePinned(host)` at
+  connect time. That resolves, refuses if ANY answer is internal (`BlockedDestination`) and hands
+  back only vetted addresses, so the connection goes to an address that was checked. TLS and the
+  `Host` header still use the hostname. `check(url)` stays as the early, readable verdict.
+- The route re-creates what the browser would have sent: its headers, the context's cookies, the
+  `headers` and `user_agent` options. `Set-Cookie` (several) and the decoded body go back through
+  `route.fulfill`; `content-encoding`/`content-length` are dropped because the body is decoded.
+- A connect-time refusal is reported as `blocked_destination`, same as a failed check.
+- IP literals skip the lookup but cannot rebind, and `check` has already vetted them (and each
+  redirect `Location`).
+- Tests: a rebinding resolver (public for the check, loopback for the connection) must fail with
+  `blocked_destination` without a request ever reaching the fixture; fetcher tests prove the
+  connection uses the guard's address, not the system's.
+
+Residual: WebSockets and other non-HTTP traffic are not routed by Playwright's `route`; they are not
+covered by this guard (unchanged).

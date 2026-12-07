@@ -42,7 +42,7 @@ flowchart LR
   concurrent requests share one render, async jobs with signed, retried webhooks.
 - **`apps/worker` (Node, Effect):** renders with Playwright; every outbound request from the browser
   passes an SSRF guard (redirects included, covered by `testdata/ssrf-cases.json`).
-- **`apps/web` (Next.js):** login, playground (snippets, signed URLs, engine compare), API keys,
+- **`apps/web` (Next.js):** login, playground (snippets, signed URLs, with/without-blocking compare), API keys,
   request log, jobs and webhook deliveries, storage targets, usage; landing page and docs generated
   from the schema.
 - **`packages/schema`:** one Zod schema is the contract for render options and error codes; JSON

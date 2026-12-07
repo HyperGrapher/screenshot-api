@@ -19,7 +19,6 @@ describe('RenderOptions defaults', () => {
   it('fills every default', () => {
     expect(RenderOptions.parse({ url: 'https://example.com' })).toEqual({
       url: 'https://example.com',
-      engine: 'chromium',
       format: 'png',
       image_quality: 80,
       pdf_paper_format: 'A4',
@@ -59,7 +58,7 @@ describe('RenderOptions bounds', () => {
   it('rejects non-integer viewport and bad enums', () => {
     expect(parse({ viewport_width: 100.5 }).success).toBe(false);
     expect(parse({ format: 'gif' }).success).toBe(false);
-    expect(parse({ engine: 'webkit' }).success).toBe(false);
+    expect(parse({ engine: 'chromium' }).success).toBe(false); // there is no engine option
     expect(parse({ response_type: 'stream' }).success).toBe(false);
   });
 
@@ -235,7 +234,7 @@ describe('RenderJob', () => {
 
   it('accepts what the Go API sends (RFC 3339 with nanoseconds) and applies option defaults', () => {
     const parsed = RenderJob.parse(job);
-    expect(parsed.options.engine).toBe('chromium');
+    expect(parsed.options.format).toBe('png');
   });
 
   it('rejects bad deadlines and invalid options', () => {

@@ -153,8 +153,8 @@ export function failSpan(span: Span, code: string): void {
 
 const meter = () => metrics.getMeter(TRACER);
 
-export function recordRender(engine: string, outcome: string, totalMs: number): void {
-  const attrs = { engine, outcome };
+export function recordRender(outcome: string, totalMs: number): void {
+  const attrs = { outcome };
   meter().createCounter('screenshot.worker.renders').add(1, attrs);
   meter()
     .createHistogram('screenshot.worker.render.duration', { unit: 'ms' })

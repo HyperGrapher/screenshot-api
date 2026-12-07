@@ -10,7 +10,6 @@ export const requestsRouter = router({
       z.object({
         status: z.enum(['all', 'ok', 'error']).default('all'),
         cache: z.enum(['all', 'hit', 'miss']).default('all'),
-        engine: z.string().max(20).optional(),
         host: z.string().max(255).optional(),
         before: z.string().datetime().optional(),
         limit: z.number().int().min(1).max(100).default(50),
@@ -23,7 +22,6 @@ export const requestsRouter = router({
         input.status === 'error' ? gte(requests.status, 400) : undefined,
         input.cache === 'hit' ? eq(requests.cacheHit, true) : undefined,
         input.cache === 'miss' ? eq(requests.cacheHit, false) : undefined,
-        input.engine ? eq(requests.engine, input.engine) : undefined,
         input.host ? sql`${requests.targetHost} ilike ${`%${input.host}%`}` : undefined,
         input.before ? lt(requests.createdAt, new Date(input.before)) : undefined,
       );

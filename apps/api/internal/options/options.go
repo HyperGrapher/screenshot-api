@@ -233,7 +233,7 @@ func (o Options) Float(k string) float64 { f, _ := o[k].(float64); return f }
 // Bool returns a boolean option.
 func (o Options) Bool(k string) bool { b, _ := o[k].(bool); return b }
 
-// CacheKey is sha256-hex(engine + canonical JSON of normalized options): sorted keys, defaults and
+// CacheKey is sha256-hex(canonical JSON of normalized options): sorted keys, defaults and
 // non-visual options dropped, so equivalent requests share an entry.
 func (o Options) CacheKey() (string, error) {
 	s, err := load()
@@ -254,5 +254,5 @@ func (o Options) CacheKey() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return hashHex(o.String("engine") + "\n" + string(canon)), nil
+	return hashHex(string(canon)), nil
 }

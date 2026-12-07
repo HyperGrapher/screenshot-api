@@ -9,9 +9,8 @@ export interface RenderOutput {
   readonly timings: Record<string, number>;
 }
 
-/** PRD "Render engines": every engine renders a job under the network guard. */
+/** Renders a job under the network guard. Chromium is the only implementation (ADR 0007); the interface lets tests fake it. */
 export interface RenderEngine {
-  readonly name: 'chromium' | 'obscura';
   start(): Promise<void>;
   render(job: RenderJob, guard: NetworkGuard): Effect.Effect<RenderOutput, RenderError>;
   healthy(): boolean;

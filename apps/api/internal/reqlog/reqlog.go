@@ -19,7 +19,6 @@ type Entry struct {
 	At         time.Time
 	Source     string // url | html | markdown
 	TargetHost string
-	Engine     string
 	Format     string
 	Status     int
 	ErrorCode  string
@@ -114,7 +113,7 @@ func (s PGSink) WriteBatch(ctx context.Context, batch []Entry) error {
 		_ = key.Scan(e.APIKeyID)
 		rows[i] = db.InsertRequestsParams{
 			UserID: e.UserID, ApiKeyID: key, CreatedAt: pgtype.Timestamptz{Time: e.At, Valid: true},
-			Source: e.Source, TargetHost: text(e.TargetHost), Engine: e.Engine, Format: e.Format,
+			Source: e.Source, TargetHost: text(e.TargetHost), Format: e.Format,
 			Status: int32(e.Status), ErrorCode: text(e.ErrorCode), CacheHit: e.CacheHit,
 			DurationMs: pgtype.Int4{Int32: int32(e.DurationMs), Valid: true},
 			Bytes:      pgtype.Int8{Int64: e.Bytes, Valid: e.Bytes > 0},

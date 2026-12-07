@@ -60,9 +60,7 @@ describe('reset', () => {
           secretKeyLast4: '1234',
         },
       ]);
-      await db
-        .insert(requests)
-        .values({ userId: id, source: 'url', engine: 'chromium', format: 'png', status: 200 });
+      await db.insert(requests).values({ userId: id, source: 'url', format: 'png', status: 200 });
 
       const summary = await resetDemoDb(db, { userId: id, keepAccessKey: `${id}-keep` });
       expect(summary).toMatchObject({ requests: 1, apiKeys: 1 });
