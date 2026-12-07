@@ -251,7 +251,9 @@
             "markdown"
           ]
         }
-      ]
+      ],
+      "x-message": "Provide exactly one of url, html or markdown.",
+      "x-field": "url"
     },
     {
       "not": {
@@ -264,7 +266,9 @@
             "const": "pdf"
           }
         }
-      }
+      },
+      "x-message": "selector cannot be combined with format=pdf.",
+      "x-field": "selector"
     }
   ]
 }

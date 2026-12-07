@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -55,6 +56,8 @@ type spec struct {
 	schema   *jsonschema.Schema
 	types    map[string]string
 	defaults map[string]any
+	// rules are the cross-field rules (allOf entries) with their human-readable messages.
+	rules []Detail
 }
 
 var (
@@ -74,6 +77,10 @@ func compile(raw []byte) (spec, error) {
 			Type    string `json:"type"`
 			Default any    `json:"default"`
 		} `json:"properties"`
+		AllOf []struct {
+			Message string `json:"x-message"`
+			Field   string `json:"x-field"`
+		} `json:"allOf"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return spec{}, fmt.Errorf("parse schema: %w", err)
@@ -92,6 +99,9 @@ func compile(raw []byte) (spec, error) {
 		return spec{}, err
 	}
 	s := spec{schema: sch, types: map[string]string{}, defaults: map[string]any{}}
+	for _, r := range doc.AllOf {
+		s.rules = append(s.rules, Detail{Field: r.Field, Message: r.Message})
+	}
 	for name, p := range doc.Properties {
 		s.types[name] = p.Type
 		if p.Default != nil {
@@ -166,7 +176,7 @@ func validate(s spec, in map[string]any) (Options, error) {
 		if !ok {
 			return nil, err
 		}
-		return nil, &ValidationError{Details: flatten(ve)}
+		return nil, &ValidationError{Details: flatten(ve, s.rules)}
 	}
 	out := Options{}
 	for k, v := range s.defaults {
@@ -182,10 +192,24 @@ func validate(s spec, in map[string]any) (Options, error) {
 	return out, nil
 }
 
-func flatten(ve *jsonschema.ValidationError) []Detail {
+// ruleIndex extracts N from a schema location ending in /allOf/N[/...].
+var ruleIndex = regexp.MustCompile(`/allOf/(\d+)(?:/|$)`)
+
+func flatten(ve *jsonschema.ValidationError, rules []Detail) []Detail {
 	var out []Detail
+	seen := map[int]bool{}
 	var walk func(e *jsonschema.ValidationError)
 	walk = func(e *jsonschema.ValidationError) {
+		// A failed cross-field rule is reported once, with the sentence the schema package wrote.
+		if m := ruleIndex.FindStringSubmatch(e.SchemaURL); m != nil {
+			if n, _ := strconv.Atoi(m[1]); n < len(rules) {
+				if !seen[n] {
+					seen[n] = true
+					out = append(out, rules[n])
+				}
+				return
+			}
+		}
 		if len(e.Causes) == 0 {
 			field := "/" + strings.Join(e.InstanceLocation, "/")
 			out = append(out, Detail{Field: strings.TrimPrefix(field, "/"), Message: e.ErrorKind.LocalizedString(messagePrinter)})

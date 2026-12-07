@@ -64,6 +64,9 @@ describe.skipIf(!chromePath)('capture features (CHROME_PATH)', () => {
     '/banner': page(
       '<div style="height:600px;background:#fff"></div><div id="onetrust-consent-sdk" style="position:fixed;inset:0;background:#c00"></div>',
     ),
+    '/banner-pattern': page(
+      '<div style="height:600px;background:#fff"></div><aside class="site--navigation--acme-privacy-banner _x1" role="dialog" style="position:fixed;left:0;right:0;bottom:0;height:200px;background:#c00"></aside>',
+    ),
     '/chat': page(
       '<div id="intercom-container" style="position:fixed;left:0;top:0;width:200px;height:200px;background:#c00"></div>',
     ),
@@ -165,6 +168,13 @@ describe.skipIf(!chromePath)('capture features (CHROME_PATH)', () => {
       const locked = await run({ url: u('/locked'), block_cookie_banners: true, full_page: true });
       expect(dims(locked.bytes).h).toBe(3000); // overflow:hidden on html/body was undone
     }, 60_000);
+
+    it('removes banners that only match a naming pattern', async () => {
+      const before = await run({ url: u('/banner-pattern') });
+      expect(near(rgb(before.bytes, 200, 250), RED)).toBe(true);
+      const after = await run({ url: u('/banner-pattern'), block_cookie_banners: true });
+      expect(near(rgb(after.bytes, 200, 250), WHITE)).toBe(true);
+    }, 30_000);
 
     it('removes chat widgets when block_chats is set', async () => {
       expect(near(rgb((await run({ url: u('/chat') })).bytes, 100, 100), RED)).toBe(true);

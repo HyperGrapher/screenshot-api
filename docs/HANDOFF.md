@@ -78,7 +78,17 @@ Note `R2_BUCKET` in this cloud environment is `renders`, so keys come out as `re
 
 **Phase 1 still owes:** the same curl against real MinIO (SigV4 and presigned URLs are only unit-tested against the stub), then `infra/fly.api.toml`, `infra/fly.worker.toml`, the worker Dockerfile and a deploy for the "and on Fly" half of the done-when. Those need a Fly account and an owner decision on region/product name (PRD open questions).
 
-## Next: Phase 1 (vertical slice)
+## Phase 2 progress (clean capture and options)
+
+- [x] Schema (`packages/schema/src/render-options.ts`): `html`/`markdown` inputs (exactly one of `url|html|markdown`, a cross-field rule emitted into the JSON Schema `allOf`), `selector`, `hide_selectors`, `block_cookie_banners`, `block_chats`, `reduced_motion`, `wait_for_selector`, `click_selector`, `styles`, `scripts` (≤100 KB each), `user_agent`, `headers`, `cookies`, `format=pdf` with `pdf_paper_format`/`pdf_landscape` (`selector` can't be combined with pdf). Cross-field rules live in `CROSS_FIELD_RULES` as a Zod check plus a JSON Schema fragment so Go and TS agree.
+- [x] API: `POST /v1/take` (JSON body, ≤6 MiB; `X-Access-Key` or `access_key`), array options via repeated query keys, NATS `MaxPayload` raised to 8 MiB for inline html. GET and POST share cache entries.
+- [x] Worker capture pipeline (`apps/worker/src/capture/`): input load (url / html / markdown via `marked`), cookies, styles, scripts, waits, click, delay, lazy-load scrolling before full-page, element capture, PDF, cleaners. Full-page and webp use CDP `captureBeyondViewport` with a clip so `vh` layouts, `device_scale_factor` and the 16,384 px cap all hold.
+- [x] Golden tests: 10 text-free fixtures in `apps/worker/golden/` compared with pixelmatch (≤0.2% pixels). `UPDATE_GOLDEN=1 pnpm --filter @repo/worker test golden` regenerates; review the PNGs by eye before committing. They are skipped without `CHROME_PATH`; a different Chrome build may need a tolerance bump.
+- [x] Cookie banners gone on 6 consent-wall sites plus The Verge's bar, verified before/after by eye: ADR 0004.
+- Deliberately not done yet: `device` presets, `image_width` (needs an image library), geolocation/timezone, Obscura wiring, recycling the browser after N jobs, `option_not_supported_by_engine` (only Chromium exists), bot-wall detection.
+- Still open for this phase's "live" checks: nothing automated runs against the real sites in CI (`spike/cookie-walls.ts` is manual by design: results depend on egress IP).
+
+## Phase 1 plan (kept for reference)
 
 Goal (PRD "Build phases"): `curl "$API/v1/take?url=https://example.com&access_key=…" > out.png` works locally, then on Fly.
 

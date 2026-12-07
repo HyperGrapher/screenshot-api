@@ -152,6 +152,31 @@ func TestCacheKeyCoversNewOptions(t *testing.T) {
 	}
 }
 
+func TestCrossFieldRulesHaveReadableMessages(t *testing.T) {
+	cases := map[string]struct {
+		in    map[string]any
+		field string
+		text  string
+	}{
+		"no input":     {map[string]any{}, "url", "exactly one of url, html or markdown"},
+		"two inputs":   {map[string]any{"url": "https://example.com", "html": "x"}, "url", "exactly one of url, html or markdown"},
+		"selector+pdf": {map[string]any{"url": "https://example.com", "selector": "#a", "format": "pdf"}, "selector", "selector cannot be combined with format=pdf"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := FromJSON(c.in)
+			var ve *ValidationError
+			if !errors.As(err, &ve) || len(ve.Details) != 1 {
+				t.Fatalf("want exactly one detail, got %v", err)
+			}
+			d := ve.Details[0]
+			if d.Field != c.field || !strings.Contains(d.Message, c.text) || strings.Contains(d.Message, "failed") {
+				t.Fatalf("got %+v", d)
+			}
+		})
+	}
+}
+
 func TestFromJSON(t *testing.T) {
 	o, err := FromJSON(map[string]any{"url": "https://example.com", "viewport_width": 640})
 	if err != nil || o.Float("viewport_width") != 640 {
