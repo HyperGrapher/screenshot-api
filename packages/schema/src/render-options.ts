@@ -24,7 +24,11 @@ export type ResponseType = z.infer<typeof ResponseType>;
  */
 export const RenderOptions = z
   .object({
-    url: z.url({ protocol: /^https?$/ }).describe('Page to capture (http or https).'),
+    url: z
+      .url({ protocol: /^https?$/ })
+      // z.url's protocol check is not emitted to JSON Schema, so state it as a pattern too.
+      .regex(/^https?:\/\//i)
+      .describe('Page to capture (http or https).'),
     engine: Engine.default(DEFAULT_ENGINE).describe('Render engine.'),
     format: Format.default('png'),
     image_quality: z.number().int().min(1).max(100).default(80).describe('jpeg/webp quality.'),

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { coerceQuery, LIMITS, RenderOptions, statusFor } from './index';
 
 const parse = (o: Record<string, unknown>) =>
@@ -50,6 +51,22 @@ describe('RenderOptions bounds', () => {
     expect(parse({ url: 'file:///etc/passwd' }).success).toBe(false);
     expect(parse({ url: 'ftp://example.com' }).success).toBe(false);
     expect(parse({ nope: 1 }).success).toBe(false);
+  });
+});
+
+describe('generated JSON Schema', () => {
+  it('restricts url to http(s) so non-Zod validators agree', () => {
+    const json = z.toJSONSchema(RenderOptions, { io: 'input' }) as {
+      properties: { url: { pattern?: string } };
+      additionalProperties?: boolean;
+    };
+    expect(new RegExp(json.properties.url.pattern ?? '$^', 'i').test('file:///etc/passwd')).toBe(
+      false,
+    );
+    expect(new RegExp(json.properties.url.pattern ?? '$^', 'i').test('https://example.com')).toBe(
+      true,
+    );
+    expect(json.additionalProperties).toBe(false);
   });
 });
 
