@@ -483,3 +483,42 @@ func TestConcurrencyLimit(t *testing.T) {
 		t.Fatalf("first request: %d", code)
 	}
 }
+
+func TestCacheAndCacheTTLOptions(t *testing.T) {
+	h, store, fj := setup(t)
+	const base = "/v1/take?access_key=ak_demo&url=https%3A%2F%2Fexample.com"
+	if rec := get(h, base); rec.Header().Get("X-Cache") != "MISS" {
+		t.Fatal("first request should miss")
+	}
+	if rec := get(h, base); rec.Header().Get("X-Cache") != "HIT" {
+		t.Fatal("second request should hit")
+	}
+	// cache=false renders again even though a fresh object exists, and the cache key is unchanged.
+	if rec := get(h, base+"&cache=false"); rec.Header().Get("X-Cache") != "MISS" {
+		t.Fatalf("cache=false should re-render, got %q", rec.Header().Get("X-Cache"))
+	}
+	if fj.calls.Load() != 2 {
+		t.Fatalf("renders = %d, want 2", fj.calls.Load())
+	}
+	if len(store.objects) != 1 {
+		t.Fatalf("cache=false must overwrite the same object, got %d objects", len(store.objects))
+	}
+	// cache_ttl is the age the caller accepts: age the object, then compare 60 s against a long TTL.
+	for k := range store.info {
+		i := store.info[k]
+		i.CreatedAt = time.Now().Add(-10 * time.Minute)
+		store.info[k] = i
+	}
+	if rec := get(h, base+"&cache_ttl=60"); rec.Header().Get("X-Cache") != "MISS" {
+		t.Fatal("10-minute-old object is stale for cache_ttl=60")
+	}
+	if got := fj.last.Load().TTLSeconds; got != 60 {
+		t.Fatalf("worker should store ttl 60, got %d", got)
+	}
+	if rec := get(h, base+"&cache_ttl=3600"); rec.Header().Get("X-Cache") != "HIT" {
+		t.Fatal("fresh render is within a 1 h cache_ttl")
+	}
+	if rec := get(h, base+"&cache_ttl=5"); rec.Code != 400 {
+		t.Fatalf("cache_ttl below 60 must be rejected, got %d", rec.Code)
+	}
+}

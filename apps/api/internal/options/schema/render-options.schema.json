@@ -230,6 +230,17 @@
         "json",
         "redirect"
       ]
+    },
+    "cache": {
+      "default": true,
+      "description": "Serve a fresh cached render when one exists. false forces a new render.",
+      "type": "boolean"
+    },
+    "cache_ttl": {
+      "description": "Seconds a cached render stays fresh. Defaults to the server setting (one day).",
+      "type": "integer",
+      "minimum": 60,
+      "maximum": 2592000
     }
   },
   "additionalProperties": false,

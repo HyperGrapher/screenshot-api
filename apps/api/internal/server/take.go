@@ -178,10 +178,22 @@ func (s *server) record(ctx context.Context, key auth.Key, k limits.Kind) {
 
 // render returns a fresh cached object or renders it, sharing one render among identical requests.
 func (s *server) render(ctx context.Context, key auth.Key, opts options.Options, cacheKey, objectKey string) (rendered, error) {
-	if info, err := s.Store.Head(ctx, objectKey); err == nil && info.Fresh(s.Now(), s.CacheTTL) {
-		return rendered{key: objectKey, cached: true, size: info.Size, mime: info.ContentType}, nil
-	} else if err != nil && !errors.Is(err, storage.ErrNotFound) {
-		return rendered{}, err
+	// cache=false skips the lookup but still stores the new render. cache_ttl is the age the caller
+	// accepts; without it the object's own ttl (set when it was rendered) applies.
+	ttl := s.CacheTTL
+	requested := opts.Float("cache_ttl")
+	if requested > 0 {
+		ttl = time.Duration(requested) * time.Second
+	}
+	if opts.Bool("cache") {
+		info, err := s.Store.Head(ctx, objectKey)
+		switch {
+		case err == nil && requested > 0 && s.Now().Before(info.CreatedAt.Add(ttl)),
+			err == nil && requested == 0 && info.Fresh(s.Now(), s.CacheTTL):
+			return rendered{key: objectKey, cached: true, size: info.Size, mime: info.ContentType}, nil
+		case err != nil && !errors.Is(err, storage.ErrNotFound):
+			return rendered{}, err
+		}
 	}
 
 	led := false
@@ -197,7 +209,7 @@ func (s *server) render(ctx context.Context, key auth.Key, opts options.Options,
 			CacheKey:   cacheKey,
 			ObjectKey:  objectKey,
 			Options:    opts,
-			TTLSeconds: int(s.CacheTTL / time.Second),
+			TTLSeconds: int(ttl / time.Second),
 			Deadline:   s.Now().Add(timeout),
 		})
 		if err != nil {

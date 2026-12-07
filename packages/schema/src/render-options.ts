@@ -8,6 +8,7 @@ export const LIMITS = {
   maxFullPageHeight: 16_384,
   maxOutputBytes: 25 * 1024 * 1024,
   maxJobSeconds: 60,
+  maxCacheTtlSeconds: 30 * 24 * 3600,
   maxInjectBytes: 100 * 1024,
   /** html / markdown input, in characters (JSON Schema counts characters, not bytes). */
   maxInputChars: 2 * 1024 * 1024,
@@ -115,6 +116,17 @@ export const RenderOptionsObject = z
       .default(30)
       .describe('Whole-render budget in seconds.'),
     response_type: ResponseType.default('binary'),
+    cache: z
+      .boolean()
+      .default(true)
+      .describe('Serve a fresh cached render when one exists. false forces a new render.'),
+    cache_ttl: z
+      .number()
+      .int()
+      .min(60)
+      .max(LIMITS.maxCacheTtlSeconds)
+      .optional()
+      .describe('Seconds a cached render stays fresh. Defaults to the server setting (one day).'),
   })
   .strict();
 
