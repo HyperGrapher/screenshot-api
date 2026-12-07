@@ -20,6 +20,7 @@
   "devDependencies": {
     "@repo/config": "workspace:*",
     "@types/node": "catalog:",
+    "better-auth": "1.7.30",
     "drizzle-kit": "0.31.11",
     "postgres": "3.4.10",
     "tsx": "catalog:",
