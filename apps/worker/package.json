@@ -15,11 +15,15 @@
     "@ghostery/adblocker-playwright": "2.20.3",
     "@repo/schema": "workspace:*",
     "effect": "catalog:",
+    "marked": "18.4.0",
     "playwright-core": "1.65.2"
   },
   "devDependencies": {
     "@repo/config": "workspace:*",
     "@types/node": "catalog:",
+    "@types/pngjs": "6.0.5",
+    "pixelmatch": "8.0.0",
+    "pngjs": "7.0.0",
     "tsx": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"

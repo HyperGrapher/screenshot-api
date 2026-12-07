@@ -16,7 +16,8 @@ export interface ServerDeps {
   readonly log?: (msg: string, extra?: Record<string, unknown>) => void;
 }
 
-const MAX_BODY_BYTES = 1024 * 1024;
+// html/markdown up to 2 Mi characters, plus injected CSS/JS and JSON overhead (the API sends up to ~6 MiB).
+const MAX_BODY_BYTES = 8 * 1024 * 1024;
 
 const digest = (s: string) => createHash('sha256').update(s).digest();
 

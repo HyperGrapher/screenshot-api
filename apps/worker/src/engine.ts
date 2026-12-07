@@ -17,9 +17,3 @@ export interface RenderEngine {
   healthy(): boolean;
   stop(): Promise<void>;
 }
-
-export const MIME: Record<string, string> = {
-  png: 'image/png',
-  jpeg: 'image/jpeg',
-  webp: 'image/webp',
-};
