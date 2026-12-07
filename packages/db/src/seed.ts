@@ -18,7 +18,7 @@ if (!encryptionKey) throw new Error('ENCRYPTION_KEY must be set for non-local da
 const accessKey = process.env.DEMO_ACCESS_KEY || (isLocal ? 'demo_access_key' : '');
 const secretKey =
   process.env.DEMO_SECRET_KEY || (isLocal ? 'demo_secret_key' : randomBytes(24).toString('hex'));
-if (!accessKey) throw new Error('DEMO_ACCESS_KEY must be set for non-local databases');
+if (!accessKey) throw new Error('DEMO_ACCESS_KEY must be set for non-local databases (any unique string, e.g. demo_live_ab12cd34)');
 
 const sql = postgres(url, { max: 1 });
 const db = drizzle(sql);

@@ -1,0 +1,33 @@
+# Render worker (Chromium). No public IP: deploy with --no-public-ips, then
+# fly ips allocate-v6 --private -a <name>   (that is what makes <name>.flycast work).
+app = "shot-worker"
+primary_region = "fra"
+
+[env]
+  WORKER_PORT = "8081"
+  WORKER_CONCURRENCY = "1"
+  R2_BUCKET = "screenshots"
+  R2_REGION = "auto"
+
+[http_service]
+  internal_port = 8081
+  force_https = false          # Flycast speaks plain HTTP inside the private network
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 1
+    hard_limit = 2
+
+  [[http_service.checks]]
+    method = "GET"
+    path = "/healthz"
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "30s"
+
+[[vm]]
+  size = "shared-cpu-2x"
+  memory = "2gb"

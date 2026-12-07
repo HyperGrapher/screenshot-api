@@ -1,0 +1,35 @@
+# Go API. Create once: fly apps create <name>; fly volumes create nats_data --size 1 -a <name> -r <region>
+# Replace the app name and region below before deploying (names are global on Fly).
+app = "shot-api"
+primary_region = "fra"
+
+[env]
+  PORT = "8080"
+  NATS_STORE_DIR = "/data/nats"
+  # Flycast address of the worker app (private, wakes stopped machines).
+  WORKER_URL = "http://shot-worker.flycast"
+  R2_BUCKET = "screenshots"
+  R2_REGION = "auto"
+  USAGE_FLUSH_SECONDS = "5"
+
+[mounts]
+  source = "nats_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"   # the API owns the job queue; keep it running
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    method = "GET"
+    path = "/readyz"
+    interval = "15s"
+    timeout = "5s"
+    grace_period = "20s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"

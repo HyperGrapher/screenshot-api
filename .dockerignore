@@ -1,0 +1,12 @@
+**/node_modules
+**/.next
+**/dist
+.git
+.env
+.env.*
+!.env.example
+apps/worker/spike
+apps/worker/golden/__diff__
+apps/api/tmp
+**/tmp
+docs
