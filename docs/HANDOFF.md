@@ -4,7 +4,7 @@ Last updated: 2026-12-07. Read this, then `CLAUDE.md` and the relevant `docs/PRD
 
 ## Where things stand
 
-Phase 0 is done except the Obscura half of Spike B.
+Phase 0 is done. Next up is Phase 1.
 
 | Item | State | Where |
 | --- | --- | --- |
@@ -15,7 +15,7 @@ Phase 0 is done except the Obscura half of Spike B.
 | Session-start hook (Postgres, deps, local `DATABASE_URL`) | Merged | `.claude/settings.json`, `scripts/session-start.sh` |
 | Spike A: UI stack | Done: **shadcn/ui on Base UI + Tailwind v4** (StyleX dropped) | ADR 0002, `packages/ui`, `apps/web` |
 | Spike B: engines, Chromium half | Done | ADR 0003, `apps/worker/spike` |
-| Spike B: engines, Obscura half | **Blocked**, see below | ADR 0003 |
+| Spike B: engines, Obscura half | Done: opt-in lite engine only | ADR 0003 |
 
 Branch `claude/laughing-thompson-n117ee` holds the Spike A and B commits on top of `main`; see the PR opened from it.
 
@@ -23,7 +23,7 @@ Branch `claude/laughing-thompson-n117ee` holds the Spike A and B commits on top 
 
 - **ADR 0001:** Biome for lint and format (no ESLint/Prettier). Markdown, Go and Python are excluded; Biome parses Tailwind directives in CSS.
 - **ADR 0002:** UI is shadcn/ui (`base-nova`, Base UI primitives), Tailwind v4, `next-themes`. This reverses the PRD's "StyleX, no shadcn" rule; `CLAUDE.md` and the PRD are updated.
-- **ADR 0003 (proposed):** Chromium stays the default engine. Obscura stays opt-in and unshipped until its spike is complete.
+- **ADR 0003 (accepted):** Chromium stays the default engine. Obscura v0.2.8 works over `connectOverCDP` with `route()` and Ghostery, uses about 3.5x less memory, but has weaker fidelity (no web fonts, layout drift), slower screenshots and weaker blocking. It stays opt-in.
 - MinIO uses Chainguard images (`cgr.dev/chainguard/minio`, `cgr.dev/chainguard/minio-client`), because `minio/minio` and `minio/mc` are gone from Docker Hub.
 - Go: `go.mod` names Go 1.27.4; `sqlc` and `air` are pinned with the `tool` directive (`go tool sqlc`, `go tool air`).
 - Workspace TS packages export source (`exports` → `src/*.ts`); there is no build step except `next build`. `apps/web` is CommonJS (no `"type": "module"`).
@@ -31,16 +31,11 @@ Branch `claude/laughing-thompson-n117ee` holds the Spike A and B commits on top 
 
 ## Open items
 
-1. **Finish Spike B (Obscura).** The v0.2.8 release (`https://github.com/h4ckf0r0day/obscura/releases/download/v0.2.8/obscura-x86_64-linux.tar.gz`) downloads, but this session's permission mode refused to run a downloaded third-party binary. Approve running it, then:
-   ```bash
-   OBSCURA_BIN=/path/to/obscura pnpm --filter @repo/worker spike obscura
-   ```
-   Fill in the Obscura table and the questions in ADR 0003 (connectOverCDP vs Puppeteer, `route()`, Ghostery, fidelity, RSS), then mark the ADR accepted.
-2. **Bot walls** (ADR 0003 finding 2): Unsplash, Medium and CNN return block pages to headless Chrome from a datacenter IP, and the harness counts them as successes. Decide in Phase 2 how to detect these and whether they count toward usage.
-3. **Cookie walls** (finding 3): prebuilt ads+tracking lists leave the Guardian consent modal visible. Use Ghostery's full lists plus our own rules. Spiegel and Le Monde showed no wall from this IP, so the cookie-wall test set needs an EU egress or different sites.
-4. **`testdata/`** (`signing-vectors.json`, `ssrf-cases.json`) doesn't exist yet. It's referenced by CLAUDE.md rules and arrives in Phase 3.
-5. **Not yet built:** `infra/fly.api.toml`, `infra/fly.worker.toml`, the worker Dockerfile, and a worker service in compose.
-6. **PRD open questions** are still open: product name and package scope, demo login model, nightly reset details, Fly region.
+1. **Bot walls** (ADR 0003 finding 2): Unsplash, Medium and CNN return block pages to headless Chrome from a datacenter IP, and the harness counts them as successes. Decide in Phase 2 how to detect these and whether they count toward usage.
+2. **Cookie walls** (finding 3): prebuilt ads+tracking lists leave the Guardian consent modal visible. Use Ghostery's full lists plus our own rules. Spiegel and Le Monde showed no wall from this IP, so the cookie-wall test set needs an EU egress or different sites.
+3. **`testdata/`** (`signing-vectors.json`, `ssrf-cases.json`) doesn't exist yet. It's referenced by CLAUDE.md rules and arrives in Phase 3.
+4. **Not yet built:** `infra/fly.api.toml`, `infra/fly.worker.toml`, the worker Dockerfile, and a worker service in compose.
+5. **PRD open questions** are still open: product name and package scope, demo login model, nightly reset details, Fly region.
 
 ## Next: Phase 1 (vertical slice)
 
@@ -63,7 +58,7 @@ Keep commits small, one phase task each; write tests alongside.
   Postgres runs natively here, so don't start the compose `postgres` service (port 5432 clash).
 - `/usr/bin/google-chrome` is a wrapper around Playwright's Chromium build in `/opt/pw-browsers`; `CHROME_PATH` points at it.
 - Go 1.24 is preinstalled; `GOTOOLCHAIN=auto` fetches 1.27.4 on first use.
-- Running third-party binaries or unofficial container images has been refused by the session's permission classifier. Ask the owner first.
+- Third-party binaries: the owner approved running the Obscura release (`obscura-x86_64-linux.tar.gz`) for the spike. Extract downloads into their own empty directory outside the repo. Ask again for other binaries or unofficial images.
 - Real websites are reachable through the proxy; the GitHub REST API only works for this repository (use `git ls-remote` for others).
 
 ## Commands
