@@ -225,8 +225,8 @@ func TestSingleflightSharesOneRender(t *testing.T) {
 	h, _, fj := setup(t)
 	fj.delay = 150 * time.Millisecond
 	var wg sync.WaitGroup
-	recs := make(chan *httptest.ResponseRecorder, 8)
-	for range 8 {
+	recs := make(chan *httptest.ResponseRecorder, 20)
+	for range 20 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -245,7 +245,7 @@ func TestSingleflightSharesOneRender(t *testing.T) {
 		}
 	}
 	if fj.calls.Load() != 1 {
-		t.Fatalf("want 1 render for 8 identical requests, got %d", fj.calls.Load())
+		t.Fatalf("want 1 render for 20 identical requests, got %d", fj.calls.Load())
 	}
 	if misses != 1 {
 		t.Fatalf("exactly one request (the one that rendered) should be a MISS, got %d", misses)

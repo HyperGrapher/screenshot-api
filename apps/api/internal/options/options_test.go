@@ -227,3 +227,26 @@ func TestCacheKey(t *testing.T) {
 		seen[k] = s
 	}
 }
+
+func TestWebhookRequiresAsync(t *testing.T) {
+	ok := map[string]any{"url": "https://example.com", "async": true, "webhook_url": "https://hooks.example/x"}
+	if _, err := FromJSON(ok); err != nil {
+		t.Fatalf("valid async+webhook rejected: %v", err)
+	}
+	for name, in := range map[string]map[string]any{
+		"missing async": {"url": "https://example.com", "webhook_url": "https://hooks.example/x"},
+		"async false":   {"url": "https://example.com", "async": false, "webhook_url": "https://hooks.example/x"},
+		"bad scheme":    {"url": "https://example.com", "async": true, "webhook_url": "ftp://hooks.example/x"},
+	} {
+		_, err := FromJSON(in)
+		var ve *ValidationError
+		if !errors.As(err, &ve) {
+			t.Fatalf("%s: want validation error, got %v", name, err)
+		}
+	}
+	_, err := FromJSON(map[string]any{"url": "https://example.com", "webhook_url": "https://hooks.example/x"})
+	var ve *ValidationError
+	if errors.As(err, &ve) && (len(ve.Details) != 1 || ve.Details[0].Message != "webhook_url requires async=true.") {
+		t.Fatalf("want the readable message, got %+v", ve.Details)
+	}
+}

@@ -241,6 +241,17 @@
       "type": "integer",
       "minimum": 60,
       "maximum": 2592000
+    },
+    "async": {
+      "default": false,
+      "description": "Accept the request now (202) and render in the background; poll GET /v1/jobs/{id}.",
+      "type": "boolean"
+    },
+    "webhook_url": {
+      "description": "Called with a signed POST when an async job finishes. Requires async=true.",
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^https?:\\/\\/"
     }
   },
   "additionalProperties": false,
@@ -280,6 +291,29 @@
       },
       "x-message": "selector cannot be combined with format=pdf.",
       "x-field": "selector"
+    },
+    {
+      "anyOf": [
+        {
+          "not": {
+            "required": [
+              "webhook_url"
+            ]
+          }
+        },
+        {
+          "required": [
+            "async"
+          ],
+          "properties": {
+            "async": {
+              "const": true
+            }
+          }
+        }
+      ],
+      "x-message": "webhook_url requires async=true.",
+      "x-field": "webhook_url"
     }
   ]
 }

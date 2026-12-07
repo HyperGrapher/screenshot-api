@@ -127,6 +127,18 @@ export const RenderOptionsObject = z
       .max(LIMITS.maxCacheTtlSeconds)
       .optional()
       .describe('Seconds a cached render stays fresh. Defaults to the server setting (one day).'),
+    async: z
+      .boolean()
+      .default(false)
+      .describe(
+        'Accept the request now (202) and render in the background; poll GET /v1/jobs/{id}.',
+      ),
+    webhook_url: z
+      .url({ protocol: /^https?$/ })
+      .regex(/^https?:\/\//i)
+      .max(2048)
+      .optional()
+      .describe('Called with a signed POST when an async job finishes. Requires async=true.'),
   })
   .strict();
 
@@ -154,6 +166,18 @@ export const CROSS_FIELD_RULES: ReadonlyArray<{
     check: (o) => !(o.selector !== undefined && o.format === 'pdf'),
     jsonSchema: {
       not: { required: ['selector', 'format'], properties: { format: { const: 'pdf' } } },
+    },
+  },
+  {
+    message: 'webhook_url requires async=true.',
+    path: 'webhook_url',
+    check: (o) => o.webhook_url === undefined || o.async === true,
+    jsonSchema: {
+      // "webhook_url present implies async=true", written without if/then
+      anyOf: [
+        { not: { required: ['webhook_url'] } },
+        { required: ['async'], properties: { async: { const: true } } },
+      ],
     },
   },
 ];
