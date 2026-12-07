@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { createGuard, isBlockedAddress } from './guard';
 
@@ -41,69 +42,32 @@ describe('isBlockedAddress', () => {
   });
 });
 
-describe('createGuard', () => {
-  const dns: Record<string, string[]> = {
-    'example.com': ['93.184.216.34'],
-    'internal.example': ['10.0.0.5'],
-    'rebind.example': ['93.184.216.34', '127.0.0.1'],
-    'v6.example': ['2606:4700:4700::1111'],
-  };
+interface SsrfCases {
+  dns: Record<string, string[]>;
+  cases: Array<{ name: string; url: string; expect: 'blocked' | 'unresolved' | 'allowed' }>;
+}
+const shared = JSON.parse(
+  readFileSync(new URL('../../../testdata/ssrf-cases.json', import.meta.url), 'utf8'),
+) as SsrfCases;
+
+describe('createGuard (testdata/ssrf-cases.json)', () => {
   const guard = createGuard(async (h) => {
-    const r = dns[h];
+    const r = shared.dns[h];
     if (!r) throw new Error('NXDOMAIN');
     return r;
   });
-  const ok = async (u: string) => (await guard.check(u)).ok;
 
-  it('allows public http(s) and inline schemes', async () => {
-    expect(await ok('https://example.com/a?b=1')).toBe(true);
-    expect(await ok('http://example.com')).toBe(true);
-    expect(await ok('https://v6.example/')).toBe(true);
-    expect(await ok('https://8.8.8.8/')).toBe(true);
-    expect(await ok('data:text/plain;base64,aGk=')).toBe(true);
-    expect(await ok('blob:https://example.com/uuid')).toBe(true);
-    expect(await ok('about:blank')).toBe(true);
+  it('has cases in every category', () => {
+    for (const k of ['blocked', 'unresolved', 'allowed'] as const) {
+      expect(shared.cases.some((c) => c.expect === k)).toBe(true);
+    }
   });
 
-  it.each([
-    'file:///etc/passwd',
-    'ftp://example.com/',
-    'chrome://settings',
-    'view-source:https://example.com',
-    'javascript:alert(1)',
-    'not a url',
-  ])('blocks scheme/URL %s', async (u) => expect(await ok(u)).toBe(false));
-
-  it.each([
-    'http://localhost/',
-    'http://127.0.0.1:8080/',
-    'http://2130706433/', // decimal
-    'http://0x7f000001/', // hex
-    'http://0177.0.0.1/', // octal
-    'http://127.1/',
-    'http://[::1]/',
-    'http://[::ffff:127.0.0.1]/',
-    'http://[::ffff:7f00:1]/',
-    'http://169.254.169.254/latest/meta-data/',
-    'http://[fdaa::1]/',
-    'http://internal.example/',
-    'http://rebind.example/', // one private answer is enough
-  ])('blocks destination %s', async (u) => expect(await ok(u)).toBe(false));
-
-  it('reports an unresolvable host as unresolved, not blocked', async () => {
-    expect(await guard.check('http://nxdomain.example/')).toMatchObject({
-      ok: false,
-      kind: 'unresolved',
-    });
-    expect(await guard.check('http://internal.example/')).toMatchObject({
-      ok: false,
-      kind: 'blocked',
-    });
-  });
-
-  it('does not leak the internal address in the reason', async () => {
-    const v = await guard.check('http://internal.example/');
-    expect(v.ok).toBe(false);
-    expect(JSON.stringify(v)).not.toContain('10.0.0.5');
+  it.each(shared.cases.map((c) => [c.name, c] as const))('%s', async (_n, c) => {
+    const v = await guard.check(c.url);
+    if (c.expect === 'allowed') return expect(v).toEqual({ ok: true });
+    expect(v).toMatchObject({ ok: false, kind: c.expect });
+    // Policy refusals never echo what the host resolved to.
+    expect(JSON.stringify(v)).not.toMatch(/10\.0\.0\.5|127\.0\.0\.1|169\.254|fdaa/);
   });
 });

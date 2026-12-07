@@ -54,7 +54,8 @@ function unmap(address: string): { address: string; family: 'ipv4' | 'ipv6' } {
   const a = address.toLowerCase();
   const dotted = /^::(?:ffff:)?(\d+\.\d+\.\d+\.\d+)$/.exec(a);
   if (dotted?.[1]) return { address: dotted[1], family: 'ipv4' };
-  const hex = /^::(?:ffff:)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(a);
+  // `::ffff:7f00:1` (mapped) and `::7f00:1` (compatible; what URL normalisation turns `[::127.0.0.1]` into)
+  const hex = /^::(?:ffff:)?([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(a);
   if (hex?.[1] && hex[2]) {
     const hi = Number.parseInt(hex[1], 16);
     const lo = Number.parseInt(hex[2], 16);
@@ -94,7 +95,11 @@ export function createGuard(resolve: Resolver = defaultResolver): NetworkGuard {
       if (url.protocol === 'data:' || url.protocol === 'blob:') return { ok: true };
 
       // WHATWG URL already normalises decimal/hex/octal IPv4 (http://2130706433/ → 127.0.0.1).
-      const host = url.hostname.replace(/^\[|\]$/g, '');
+      const host = url.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '');
+      // `localhost` and `*.localhost` are loopback by RFC 6761, whatever the resolver says.
+      if (host === 'localhost' || host.endsWith('.localhost')) {
+        return { ok: false, kind: 'blocked', reason: 'destination is not a public address' };
+      }
       let addresses: string[];
       if (isIP(host)) {
         addresses = [host];

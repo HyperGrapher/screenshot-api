@@ -105,6 +105,37 @@ describe.skipIf(!chromePath)('capture features (CHROME_PATH)', () => {
         );
         return res.end(page('<div id="t" style="width:100px;height:100px;background:#fff"></div>'));
       }
+      if (url === '/chain-to-metadata') {
+        res.statusCode = 302;
+        res.setHeader('Location', '/to-metadata');
+        return res.end();
+      }
+      if (url === '/img-chain-to-metadata') {
+        res.statusCode = 302;
+        res.setHeader('Location', '/img-to-metadata');
+        return res.end();
+      }
+      if (url === '/to-boxes') {
+        res.statusCode = 302;
+        res.setHeader('Location', '/boxes');
+        return res.end();
+      }
+      if (url === '/img-to-metadata') {
+        res.statusCode = 302;
+        res.setHeader('Location', 'http://169.254.169.254/latest/meta-data/');
+        return res.end();
+      }
+      if (url === '/to-metadata') {
+        res.statusCode = 302;
+        res.setHeader('Location', 'http://169.254.169.254/latest/meta-data/');
+        return res.end();
+      }
+      const loop = /^\/hop\/(\d+)$/.exec(url);
+      if (loop) {
+        res.statusCode = 302;
+        res.setHeader('Location', `/hop/${Number(loop[1]) + 1}`);
+        return res.end();
+      }
       const html = pages[url.split('?')[0] ?? ''];
       if (html) {
         res.setHeader('Content-Type', 'text/html');
@@ -334,6 +365,56 @@ describe.skipIf(!chromePath)('capture features (CHROME_PATH)', () => {
       );
       expect(out.bytes.length).toBeGreaterThan(100);
       expect(seen.some((s) => s.url === '/leak')).toBe(false);
+    }, 30_000);
+  });
+
+  describe('redirects', () => {
+    // Only the fixture itself is let through; every redirect target goes to the real guard.
+    const real = createGuard();
+    const fixtureOnly: NetworkGuard = {
+      check: async (url) => (url.startsWith(base) ? { ok: true } : real.check(url)),
+    };
+
+    it('blocks a redirect to a private address with blocked_destination', async () => {
+      const err = await fails(run({ url: u('/to-metadata') }, fixtureOnly));
+      expect(err.code).toBe('blocked_destination');
+    }, 30_000);
+
+    it('re-checks every hop of a multi-hop chain, not only the first', async () => {
+      const err = await fails(run({ url: u('/chain-to-metadata') }, fixtureOnly));
+      expect(err.code).toBe('blocked_destination');
+    }, 30_000);
+
+    it('re-checks every hop of a subresource chain', async () => {
+      seen.length = 0;
+      const out = await run(
+        { html: page(`<img src="${u('/img-chain-to-metadata')}" width="10" height="10"><p>x</p>`) },
+        fixtureOnly,
+      );
+      expect(out.bytes.length).toBeGreaterThan(100);
+      expect(seen.some((s) => s.url === '/img-to-metadata')).toBe(true); // the allowed hop
+    }, 30_000);
+
+    it('follows a redirect to an allowed page', async () => {
+      const out = await run({ url: u('/to-boxes') }, fixtureOnly);
+      expect(rgb(out.bytes, 10, 10)).toSatisfy((c: [number, number, number]) => near(c, RED));
+    }, 30_000);
+
+    it('blocks a subresource that redirects to a private address', async () => {
+      const out = await run(
+        { html: page(`<img src="${u('/img-to-metadata')}" width="10" height="10"><p>x</p>`) },
+        fixtureOnly,
+      );
+      expect(out.bytes.length).toBeGreaterThan(100);
+      expect(seen.some((s) => s.url.startsWith('/latest/meta-data'))).toBe(false);
+    }, 30_000);
+
+    it('stops a redirect chain after 10 hops', async () => {
+      seen.length = 0;
+      const err = await fails(run({ url: u('/hop/0') }, fixtureOnly));
+      expect(err.code).toBe('navigation_failed');
+      const reached = Math.max(...seen.map((s) => Number(/^\/hop\/(\d+)$/.exec(s.url)?.[1] ?? -1)));
+      expect(reached).toBeLessThanOrEqual(10);
     }, 30_000);
   });
 

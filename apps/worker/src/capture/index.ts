@@ -1,9 +1,9 @@
-import type { PlaywrightBlocker } from '@ghostery/adblocker-playwright';
+import { fromPlaywrightDetails, type PlaywrightBlocker } from '@ghostery/adblocker-playwright';
 import { LIMITS, type RenderJob, type RenderOptions } from '@repo/schema';
-import type { BrowserContext, Page, Route } from 'playwright-core';
+import type { BrowserContext, Page, Request, Route } from 'playwright-core';
 import type { RenderOutput } from '../engine';
 import { RenderError } from '../errors';
-import type { NetworkGuard } from '../guard';
+import type { NetworkGuard, Verdict } from '../guard';
 import { renderMarkdown } from '../markdown';
 import { elementShot, MIME, pageShot, pdf } from './output';
 import { loadLazyContent, preparePage } from './page-control';
@@ -39,15 +39,47 @@ function toCookies(o: RenderOptions) {
   });
 }
 
+interface CaptureState {
+  blocked?: string;
+  unresolved: boolean;
+  /** Set by the guard route when the main document answered with an allowed redirect. */
+  redirectTo?: string;
+}
+
+/**
+ * Chromium follows redirects without telling Playwright, so the guard route aborts a redirecting
+ * main-document request and records the (already checked) target; navigation continues from there.
+ */
+async function gotoFollowingRedirects(
+  page: Page,
+  startUrl: string,
+  timeout: number,
+  state: CaptureState,
+): Promise<void> {
+  let url = startUrl;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    state.redirectTo = undefined;
+    try {
+      await page.goto(url, { waitUntil: 'load', timeout });
+      return;
+    } catch (cause) {
+      if (!state.redirectTo || state.blocked) throw cause;
+      url = state.redirectTo;
+    }
+  }
+  state.unresolved = true;
+  throw new Error('too many redirects');
+}
+
 /** Load the input (url, html or markdown). Returns once the page has fired `load`. */
 async function load(
   page: Page,
   o: RenderOptions,
   timeout: number,
-  state: { blocked?: string; unresolved: boolean },
+  state: CaptureState,
 ): Promise<void> {
   try {
-    if (o.url) await page.goto(o.url, { waitUntil: 'load', timeout });
+    if (o.url) await gotoFollowingRedirects(page, o.url, timeout, state);
     else
       await page.setContent(o.html ?? renderMarkdown(o.markdown ?? ''), {
         waitUntil: 'load',
@@ -77,6 +109,9 @@ function navigationMessage(cause: unknown): string {
   return 'The page could not be loaded.';
 }
 
+/** PRD: every redirect hop is re-checked by the guard, and chains are capped. */
+const MAX_REDIRECTS = 10;
+
 export async function capture(
   context: BrowserContext,
   job: RenderJob,
@@ -87,17 +122,67 @@ export async function capture(
   const remainingMs = () => Math.max(0, deadline - Date.now());
   const timings: Record<string, number> = {};
   const page = await context.newPage();
-  const state: { blocked?: string; unresolved: boolean } = { unresolved: false };
+  const state: CaptureState = { unresolved: false };
 
-  const enforce = async (route: Route) => {
-    const request = route.request();
-    const verdict = await deps.guard.check(request.url());
-    if (verdict.ok) return route.fallback();
+  const abortRoute = (request: Request, verdict: Extract<Verdict, { ok: false }>, r: Route) => {
     if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
       if (verdict.kind === 'blocked') state.blocked = verdict.reason;
       else state.unresolved = true;
     }
-    return route.abort('blockedbyclient');
+    return r.abort('blockedbyclient');
+  };
+
+  /**
+   * Chromium follows redirects internally and Playwright never routes the hops, so a public URL
+   * could 302 to 169.254.169.254 unseen. This handler owns every http(s) request: guard the URL,
+   * apply the ad blocker's verdict, fetch WITHOUT following redirects, guard each `Location`, and
+   * only then hand the browser a final response. The main document is the one exception: it is
+   * aborted at a redirect and `gotoFollowingRedirects` navigates to the checked target.
+   */
+  const enforce = async (route: Route) => {
+    const request = route.request();
+    const verdict = await deps.guard.check(request.url());
+    if (!verdict.ok) return abortRoute(request, verdict, route);
+    if (!/^https?:/i.test(request.url())) return route.fallback();
+
+    const isMainDocument = request.isNavigationRequest() && request.frame() === page.mainFrame();
+    if (deps.blocker && !isMainDocument) {
+      const { redirect, match } = deps.blocker.match(fromPlaywrightDetails(request));
+      if (redirect !== undefined) {
+        const base64 = redirect.contentType.endsWith(';base64');
+        return route.fulfill({
+          body: base64 ? Buffer.from(redirect.body, 'base64') : redirect.body,
+          contentType: base64 ? redirect.contentType.slice(0, -7) : redirect.contentType,
+        });
+      }
+      if (match === true) return route.abort('blockedbyclient');
+    }
+
+    let url = request.url();
+    try {
+      for (let hop = 0; ; hop++) {
+        const response = await route.fetch({
+          url,
+          maxRedirects: 0,
+          timeout: Math.max(1_000, remainingMs()),
+        });
+        const location = response.headers().location;
+        if (!(response.status() >= 300 && response.status() < 400 && location)) {
+          return route.fulfill({ response });
+        }
+        const target = new URL(location, url).toString();
+        const next = await deps.guard.check(target);
+        if (!next.ok) return abortRoute(request, next, route);
+        if (isMainDocument) {
+          state.redirectTo = target;
+          return route.abort('aborted');
+        }
+        if (hop >= MAX_REDIRECTS) return route.abort('failed');
+        url = target;
+      }
+    } catch {
+      return route.abort('failed');
+    }
   };
   // Order matters: Playwright runs the most recently registered route first, and Ghostery's
   // handler ends the chain with continue(). The guard therefore goes on the page AFTER Ghostery so
