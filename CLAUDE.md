@@ -18,10 +18,11 @@ The full spec is `docs/PRD.md`. Read the relevant section before starting a task
 
 - Install: `pnpm install`
 - Dev (TS apps): `pnpm dev`
-- Local services: `docker compose -f infra/docker-compose.yml up -d` (Postgres, MinIO)
-- API: `cd apps/api && go run ./cmd/api` (or `air`)
+- Local services: `docker compose -f infra/docker-compose.yml up -d` (Postgres, MinIO + bucket init). In cloud sessions Postgres runs natively (started by `scripts/session-start.sh`); start MinIO with `docker compose -f infra/docker-compose.yml up -d minio minio-init`.
+- API: `cd apps/api && go run ./cmd/api` (or `go tool air`). Go tools are pinned with the `tool` directive in `apps/api/go.mod`.
 - Tests: `pnpm test`, `cd apps/api && go test ./...`, `cd sdks/python && uv run pytest`
-- Lint and typecheck: `pnpm lint`, `pnpm typecheck`
+- Lint and typecheck: `pnpm lint` (Biome), `pnpm typecheck`; Go: `go vet ./...`; Python: `uv run ruff check .`
+- Playwright never downloads browsers: the worker uses `playwright-core` with `CHROME_PATH`.
 - DB: `pnpm --filter @repo/db migrate`, `pnpm --filter @repo/db seed`
 
 ## Rules
