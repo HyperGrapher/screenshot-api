@@ -1,11 +1,20 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { SpanKind } from '@opentelemetry/api';
 import { ERROR_STATUS, type ErrorCode, RenderJob, type RenderResult } from '@repo/schema';
 import { Effect } from 'effect';
 import type { RenderEngine } from './engine';
 import { RenderError } from './errors';
 import type { NetworkGuard } from './guard';
 import type { ObjectStore } from './storage';
+import {
+  extractContext,
+  failSpan,
+  recordRender,
+  recordStep,
+  recordSteps,
+  tracer,
+} from './telemetry';
 
 export interface ServerDeps {
   readonly token: string;
@@ -78,6 +87,18 @@ export function createWorkerServer(deps: ServerDeps): Server {
       return send(res, 429, { error: { code: 'render_capacity_exceeded', message: 'busy' } });
     inFlight++;
     const started = performance.now();
+    const startedAt = Date.now();
+    // Continues the API's trace: the dispatcher sent a `traceparent` header with the job.
+    const span = tracer().startSpan(
+      'worker.render',
+      {
+        kind: SpanKind.SERVER,
+        startTime: startedAt,
+        attributes: { job_id: job.job_id, engine: job.options.engine, format: job.options.format },
+      },
+      extractContext(req.headers),
+    );
+    const traceId = span.spanContext().traceId;
     try {
       const out = await Effect.runPromise(
         deps.engine.render(job, deps.guard).pipe(Effect.timeout(remainingMs)),
@@ -108,14 +129,28 @@ export function createWorkerServer(deps: ServerDeps): Server {
           total_ms: Math.round(performance.now() - started),
         },
       };
-      log('rendered', { job_id: job.job_id, size: result.size, ...result.timings });
+      recordSteps(span, startedAt, result.timings ?? {});
+      span.setAttribute('bytes', result.size);
+      span.end(startedAt + (result.timings?.total_ms ?? 0));
+      recordRender(job.options.engine, 'ok', result.timings?.total_ms ?? 0);
+      for (const [step, ms] of Object.entries(result.timings ?? {})) recordStep(step, ms);
+      log('rendered', {
+        job_id: job.job_id,
+        trace_id: traceId,
+        size: result.size,
+        ...result.timings,
+      });
       return send(res, 200, result);
     } catch (e) {
+      const code = e instanceof RenderError ? e.code : 'internal_error';
+      failSpan(span, code);
+      span.end();
+      recordRender(job.options.engine, 'error', performance.now() - started);
       if (e instanceof RenderError) {
-        log('render failed', { job_id: job.job_id, code: e.code });
+        log('render failed', { job_id: job.job_id, trace_id: traceId, code: e.code });
         return fail(res, e.code, e.message);
       }
-      log('render crashed', { job_id: job.job_id, err: String(e) });
+      log('render crashed', { job_id: job.job_id, trace_id: traceId, err: String(e) });
       return fail(res, 'internal_error', 'The render failed.');
     } finally {
       inFlight--;

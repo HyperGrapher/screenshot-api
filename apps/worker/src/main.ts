@@ -3,10 +3,12 @@ import { createChromiumEngine } from './engines/chromium';
 import { createGuard } from './guard';
 import { createWorkerServer } from './server';
 import { createS3Store } from './storage';
+import { setupTelemetry } from './telemetry';
 
 const log = (msg: string, extra: Record<string, unknown> = {}) =>
   console.warn(JSON.stringify({ time: new Date().toISOString(), msg, ...extra }));
 
+const flushTelemetry = setupTelemetry();
 const config = loadConfig();
 const engine = createChromiumEngine({ executablePath: config.chromePath, log });
 await engine.start();
@@ -25,7 +27,10 @@ server.listen(config.port, () =>
 
 const shutdown = () => {
   server.close();
-  void engine.stop().finally(() => process.exit(0));
+  void engine
+    .stop()
+    .then(() => flushTelemetry())
+    .finally(() => process.exit(0));
 };
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
