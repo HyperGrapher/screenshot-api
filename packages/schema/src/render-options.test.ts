@@ -35,6 +35,7 @@ describe('RenderOptions defaults', () => {
       delay: 0,
       timeout: 30,
       response_type: 'binary',
+      cache: true,
     });
   });
 });
