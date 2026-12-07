@@ -139,6 +139,13 @@ func (s *server) take(w http.ResponseWriter, r *http.Request, parse func() (opti
 		writeError(w, reqID, "internal_error", "Could not compute the cache key.", nil)
 		return
 	}
+	if hook := opts.String("webhook_url"); hook != "" && s.CheckWebhookURL != nil {
+		if err := s.CheckWebhookURL(r.Context(), hook); err != nil {
+			writeError(w, reqID, "invalid_options", "One or more options are invalid.",
+				[]options.Detail{{Field: "webhook_url", Message: err.Error()}})
+			return
+		}
+	}
 	objectKey := objectKeyFor(key.UserID, cacheKey, opts)
 	log = log.With("user_id", key.UserID, "engine", opts.String("engine"), "cache_key", cacheKey)
 

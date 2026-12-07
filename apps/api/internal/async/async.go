@@ -57,7 +57,8 @@ func uuidOf(s string) pgtype.UUID {
 	return u
 }
 
-func fromRow(id pgtype.UUID, userID string, key pgtype.UUID, status string, opts []byte,
+// JobFromRow converts the columns of a jobs row.
+func JobFromRow(id pgtype.UUID, userID string, key pgtype.UUID, status string, opts []byte,
 	result, errCode, hook pgtype.Text, created, finished pgtype.Timestamptz) (Job, error) {
 	j := Job{
 		ID: id.String(), UserID: userID, Status: status, ResultKey: result.String, ErrorCode: errCode.String,
@@ -107,7 +108,7 @@ func (s PGStore) Get(ctx context.Context, id, userID string) (Job, error) {
 	if err != nil {
 		return Job{}, err
 	}
-	return fromRow(r.ID, r.UserID, r.ApiKeyID, r.Status, r.Options, r.ResultKey, r.ErrorCode, r.WebhookUrl, r.CreatedAt, r.FinishedAt)
+	return JobFromRow(r.ID, r.UserID, r.ApiKeyID, r.Status, r.Options, r.ResultKey, r.ErrorCode, r.WebhookUrl, r.CreatedAt, r.FinishedAt)
 }
 
 // Unfinished implements Store.
@@ -118,7 +119,7 @@ func (s PGStore) Unfinished(ctx context.Context) ([]Job, error) {
 	}
 	out := make([]Job, 0, len(rows))
 	for _, r := range rows {
-		j, err := fromRow(r.ID, r.UserID, r.ApiKeyID, r.Status, r.Options, r.ResultKey, r.ErrorCode, r.WebhookUrl, r.CreatedAt, r.FinishedAt)
+		j, err := JobFromRow(r.ID, r.UserID, r.ApiKeyID, r.Status, r.Options, r.ResultKey, r.ErrorCode, r.WebhookUrl, r.CreatedAt, r.FinishedAt)
 		if err != nil {
 			return nil, err
 		}

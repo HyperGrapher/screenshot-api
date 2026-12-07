@@ -22,8 +22,10 @@ import (
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/db"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/jobs"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/limits"
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/netguard"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/server"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/storage"
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/webhook"
 )
 
 func main() {
@@ -123,7 +125,33 @@ func run(logger *slog.Logger) error {
 	}
 	defer queue.Close()
 
+	hooks := webhook.New(webhook.PGLog{Q: queries}, cfg.WebhookAllowPrivate)
+	hooks.Presign = func(ctx context.Context, key string) (string, time.Time, error) {
+		u, err := store.Presign(ctx, key, cfg.PresignTTL)
+		return u, time.Now().Add(cfg.PresignTTL), err
+	}
+	hooks.Resolve = func(ctx context.Context, jobID string) (async.Job, string, error) {
+		var u pgtype.UUID
+		if err := u.Scan(jobID); err != nil {
+			return async.Job{}, "", err
+		}
+		row, err := queries.GetJobByID(ctx, u)
+		if err != nil {
+			return async.Job{}, "", err
+		}
+		job, err := async.JobFromRow(row.ID, row.UserID, row.ApiKeyID, row.Status, row.Options, row.ResultKey, row.ErrorCode, row.WebhookUrl, row.CreatedAt, row.FinishedAt)
+		if err != nil {
+			return async.Job{}, "", err
+		}
+		key, err := keyByID(ctx, job.APIKeyID)
+		return job, key.Secret, err
+	}
+	var checkHook func(context.Context, string) error
+	if !cfg.WebhookAllowPrivate {
+		checkHook = func(ctx context.Context, raw string) error { return netguard.CheckURL(ctx, raw, nil) }
+	}
 	api := server.NewAPI(server.Deps{
+		Webhooks: hooks, CheckWebhookURL: checkHook,
 		Keys: keys, Store: store, Jobs: queue, Limits: lim,
 		Async: async.PGStore{Q: queries}, KeyByID: keyByID,
 		Ready: func() bool {
@@ -134,6 +162,7 @@ func run(logger *slog.Logger) error {
 		CacheTTL: cfg.CacheTTL, PresignTTL: cfg.PresignTTL,
 	})
 	api.Resume(ctx) // restart jobs that were queued or running when the API last stopped
+	hooks.Resume(ctx)
 
 	srv := &http.Server{Addr: ":" + cfg.Port, Handler: api, ReadHeaderTimeout: 10 * time.Second}
 	go func() {
@@ -155,6 +184,7 @@ func run(logger *slog.Logger) error {
 	case <-waited:
 	case <-shutdownCtx.Done():
 	}
+	hooks.Drain()
 	<-flushed // final usage flush
 	return err
 }

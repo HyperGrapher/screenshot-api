@@ -15,9 +15,12 @@ type Querier interface {
 	GetAPIKeyByAccessKey(ctx context.Context, accessKey string) (GetAPIKeyByAccessKeyRow, error)
 	GetAPIKeyByID(ctx context.Context, id pgtype.UUID) (GetAPIKeyByIDRow, error)
 	GetJob(ctx context.Context, arg GetJobParams) (GetJobRow, error)
+	GetJobByID(ctx context.Context, id pgtype.UUID) (GetJobByIDRow, error)
 	GetUsageRenders(ctx context.Context, arg GetUsageRendersParams) (int32, error)
 	GetUserPlan(ctx context.Context, userID string) (GetUserPlanRow, error)
 	InsertJob(ctx context.Context, arg InsertJobParams) (InsertJobRow, error)
+	InsertWebhookDelivery(ctx context.Context, arg InsertWebhookDeliveryParams) error
+	ListPendingDeliveries(ctx context.Context) ([]ListPendingDeliveriesRow, error)
 	ListUnfinishedJobs(ctx context.Context) ([]ListUnfinishedJobsRow, error)
 	UpdateJob(ctx context.Context, arg UpdateJobParams) error
 }

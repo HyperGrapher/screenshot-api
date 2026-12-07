@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -729,5 +730,22 @@ func TestResumeRestartsUnfinishedJobs(t *testing.T) {
 	}
 	if len(nt.got) != 1 {
 		t.Fatal("resumed job should still notify its webhook")
+	}
+}
+
+func TestWebhookURLIsVettedBeforeAJobExists(t *testing.T) {
+	api, mj, _, _ := asyncSetup(t)
+	api.s.CheckWebhookURL = func(_ context.Context, raw string) error {
+		if strings.Contains(raw, "internal") {
+			return errors.New("must point to a public address")
+		}
+		return nil
+	}
+	rec := get(api, "/v1/take?url=https%3A%2F%2Fexample.com&async=true&webhook_url=http%3A%2F%2Finternal.example%2Fx", "X-Access-Key", "ak_demo")
+	if rec.Code != 400 || errCode(t, rec) != "invalid_options" || !strings.Contains(rec.Body.String(), "public address") {
+		t.Fatalf("got %d %s", rec.Code, rec.Body)
+	}
+	if len(mj.jobs) != 0 {
+		t.Fatal("no job may be created for a rejected webhook URL")
 	}
 }

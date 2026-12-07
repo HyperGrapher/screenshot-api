@@ -49,3 +49,21 @@ WHERE id = $1 AND user_id = $2;
 SELECT id, user_id, api_key_id, status, options, result_key, error_code, webhook_url, created_at, finished_at
 FROM jobs
 WHERE status IN ('queued', 'running') AND created_at > now() - interval '1 hour';
+
+-- name: InsertWebhookDelivery :exec
+INSERT INTO webhook_deliveries (job_id, attempt, status_code, response_ms, error, next_attempt_at)
+VALUES ($1, $2, $3, $4, $5, $6);
+
+-- name: ListPendingDeliveries :many
+SELECT job_id, attempt, next_attempt_at
+FROM (
+  SELECT DISTINCT ON (job_id) job_id, attempt, next_attempt_at
+  FROM webhook_deliveries
+  ORDER BY job_id, attempt DESC
+) latest
+WHERE next_attempt_at IS NOT NULL;
+
+-- name: GetJobByID :one
+SELECT id, user_id, api_key_id, status, options, result_key, error_code, webhook_url, created_at, finished_at
+FROM jobs
+WHERE id = $1;

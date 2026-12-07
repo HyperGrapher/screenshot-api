@@ -166,3 +166,24 @@ scripts use `--env-file-if-exists=../../.env`, `pnpm local` runs API + worker, `
 env/Chrome/R2, pgx uses unnamed prepared statements (safe behind Neon's pooler). Verified here against local
 Postgres + a fake S3 only; not yet against real Neon/R2 on Windows. `infra/Dockerfile.*` are untested; PRD/ADR
 mentions of Fly/Flycast are now historical.
+
+## Phase 4 progress (cache and delivery)
+
+Done:
+- `cache` / `cache_ttl` options; 20 concurrent identical requests -> exactly 1 render (server test).
+- Async: `async=true` returns 202 `{job_id, status, status_url}`; `GET /v1/jobs/{id}` (404 `job_not_found` across accounts)
+  returns status, `result.url` (fresh presigned URL) or `error.code`. Jobs live in the `jobs` table (new
+  `api_key_id` column, migration 0001: run `pnpm --filter @repo/db migrate`). They share the cache and singleflight
+  with sync renders, take a concurrency slot in the background, and are resumed after an API restart (`Resume`).
+- Webhooks (`webhook_url`, requires `async=true`): signed POST, `X-Signature: t=<unix>,v1=<hmac>`, retries after
+  1m/5m/30m/2h (5 attempts), every attempt in `webhook_deliveries`, pending retries resumed on restart. Receivers
+  must treat delivery as at-least-once. The URL is vetted at request time and the socket refuses private
+  addresses (`internal/netguard`, connect-time check, no redirects, no proxy). `WEBHOOK_ALLOW_PRIVATE=true` is for
+  local testing only.
+- Verified end to end locally: async job, signed webhook verified by an independent Node HMAC, 500 -> retry logged
+  and resumed after restart.
+
+Caveats: run ONE API instance (in-memory limits/queues; two instances duplicate webhook retries, seen in testing).
+Stray `go run` binaries survive `pkill -f cmd/api`: find them with `ps aux | grep go-build`.
+
+Open in Phase 4: `storage` option (upload to the user's own S3/R2), `requests` log batching, hosted `/v1/usage`.

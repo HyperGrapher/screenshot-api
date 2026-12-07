@@ -47,6 +47,8 @@ type Deps struct {
 	Async async.Store
 	// Webhooks delivers job-completion callbacks; nil skips them.
 	Webhooks Notifier
+	// CheckWebhookURL vets webhook_url at request time (private destinations); nil skips it.
+	CheckWebhookURL func(ctx context.Context, rawURL string) error
 	// KeyByID resolves a key for resuming jobs after a restart; nil disables resuming.
 	KeyByID func(ctx context.Context, id string) (auth.Key, error)
 }
