@@ -1,31 +1,291 @@
 package server
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/auth"
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/jobs"
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/storage"
 )
 
-func TestHealthEndpoints(t *testing.T) {
-	h := New()
-	for _, path := range []string{"/healthz", "/readyz"} {
-		t.Run(path, func(t *testing.T) {
-			rec := httptest.NewRecorder()
-			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
-			if rec.Code != http.StatusOK {
-				t.Fatalf("GET %s = %d, want 200", path, rec.Code)
-			}
-			if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
-				t.Fatalf("Content-Type = %q", ct)
-			}
-		})
+type fakeKeys map[string]auth.Key
+
+func (f fakeKeys) Lookup(_ context.Context, ak string) (auth.Key, error) {
+	if k, ok := f[ak]; ok {
+		return k, nil
+	}
+	return auth.Key{}, auth.ErrNotFound
+}
+
+type memStore struct {
+	mu      sync.Mutex
+	objects map[string][]byte
+	info    map[string]storage.Info
+}
+
+func newMem() *memStore {
+	return &memStore{objects: map[string][]byte{}, info: map[string]storage.Info{}}
+}
+
+func (m *memStore) put(key string, data []byte, created time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.objects[key] = data
+	m.info[key] = storage.Info{Size: int64(len(data)), ContentType: "image/png", CreatedAt: created}
+}
+
+func (m *memStore) Head(_ context.Context, key string) (storage.Info, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if i, ok := m.info[key]; ok {
+		return i, nil
+	}
+	return storage.Info{}, storage.ErrNotFound
+}
+
+func (m *memStore) Get(_ context.Context, key string) (io.ReadCloser, storage.Info, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	d, ok := m.objects[key]
+	if !ok {
+		return nil, storage.Info{}, storage.ErrNotFound
+	}
+	return io.NopCloser(bytes.NewReader(d)), m.info[key], nil
+}
+
+func (m *memStore) Presign(_ context.Context, key string, _ time.Duration) (string, error) {
+	return "https://bucket.example/" + key + "?sig=x", nil
+}
+
+// fakeJobs "renders" by writing a PNG-ish payload to the store, like the worker would.
+type fakeJobs struct {
+	store *memStore
+	calls atomic.Int32
+	delay time.Duration
+	err   error
+	last  atomic.Pointer[jobs.Job]
+}
+
+func (f *fakeJobs) Submit(_ context.Context, j jobs.Job) (jobs.Result, error) {
+	f.calls.Add(1)
+	f.last.Store(&j)
+	time.Sleep(f.delay)
+	if f.err != nil {
+		return jobs.Result{}, f.err
+	}
+	data := []byte("\x89PNG-fake-" + j.ID)
+	f.store.put(j.ObjectKey, data, time.Now())
+	return jobs.Result{Key: j.ObjectKey, Size: int64(len(data)), Mime: "image/png"}, nil
+}
+
+func setup(t *testing.T) (http.Handler, *memStore, *fakeJobs) {
+	t.Helper()
+	store := newMem()
+	fj := &fakeJobs{store: store}
+	h := New(Deps{
+		Keys:  fakeKeys{"ak_demo": {ID: "k1", UserID: "u1"}},
+		Store: store, Jobs: fj, CacheTTL: time.Hour, PresignTTL: 15 * time.Minute,
+	})
+	return h, store, fj
+}
+
+func get(h http.Handler, path string, hdr ...string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	for i := 0; i+1 < len(hdr); i += 2 {
+		req.Header.Set(hdr[i], hdr[i+1])
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func errCode(t *testing.T, rec *httptest.ResponseRecorder) string {
+	t.Helper()
+	var b struct {
+		Error struct {
+			Code      string `json:"code"`
+			RequestID string `json:"request_id"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &b); err != nil || b.Error.RequestID == "" {
+		t.Fatalf("bad error body %q: %v", rec.Body.String(), err)
+	}
+	return b.Error.Code
+}
+
+func TestHealth(t *testing.T) {
+	h, _, _ := setup(t)
+	if rec := get(h, "/healthz"); rec.Code != 200 {
+		t.Fatalf("healthz %d", rec.Code)
+	}
+	if rec := get(h, "/readyz"); rec.Code != 200 {
+		t.Fatalf("readyz %d", rec.Code)
+	}
+	notReady := New(Deps{Ready: func() bool { return false }})
+	if rec := get(notReady, "/readyz"); rec.Code != 503 {
+		t.Fatalf("want 503 when not ready, got %d", rec.Code)
 	}
 }
 
-func TestUnknownRoute(t *testing.T) {
-	rec := httptest.NewRecorder()
-	New().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/nope", nil))
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("got %d, want 404", rec.Code)
+func TestAuth(t *testing.T) {
+	h, _, fj := setup(t)
+	if rec := get(h, "/v1/take?url=https://example.com"); rec.Code != 401 || errCode(t, rec) != "missing_access_key" {
+		t.Fatalf("missing: %d %s", rec.Code, rec.Body)
+	}
+	if rec := get(h, "/v1/take?url=https://example.com&access_key=nope"); rec.Code != 401 || errCode(t, rec) != "invalid_access_key" {
+		t.Fatalf("invalid: %d %s", rec.Code, rec.Body)
+	}
+	if fj.calls.Load() != 0 {
+		t.Fatal("unauthenticated requests must not reach the queue")
+	}
+	if rec := get(h, "/v1/take?url=https://example.com", "X-Access-Key", "ak_demo"); rec.Code != 200 {
+		t.Fatalf("header auth: %d %s", rec.Code, rec.Body)
+	}
+	if rec := get(h, "/v1/take?url=https://example.com&access_key=ak_demo"); rec.Code != 200 {
+		t.Fatalf("query auth: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestInvalidOptionsListFields(t *testing.T) {
+	h, _, fj := setup(t)
+	rec := get(h, "/v1/take?access_key=ak_demo&url=file:///etc/passwd&viewport_width=99999")
+	if rec.Code != 400 || errCode(t, rec) != "invalid_options" {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if !strings.Contains(rec.Body.String(), "viewport_width") || !strings.Contains(rec.Body.String(), "url") {
+		t.Fatalf("details should name both fields: %s", rec.Body)
+	}
+	if fj.calls.Load() != 0 {
+		t.Fatal("invalid options must not reach the queue")
+	}
+}
+
+func TestMissThenHit(t *testing.T) {
+	h, _, fj := setup(t)
+	first := get(h, "/v1/take?access_key=ak_demo&url=https://example.com")
+	if first.Code != 200 || first.Header().Get("X-Cache") != "MISS" || first.Header().Get("Content-Type") != "image/png" {
+		t.Fatalf("miss: %d %v", first.Code, first.Header())
+	}
+	if !strings.HasPrefix(first.Body.String(), "\x89PNG") || first.Header().Get("X-Request-Id") == "" {
+		t.Fatalf("body/headers: %q", first.Body.String())
+	}
+	job := fj.last.Load()
+	if !strings.HasPrefix(job.ObjectKey, "renders/u1/") || !strings.HasSuffix(job.ObjectKey, ".png") {
+		t.Fatalf("object key %q", job.ObjectKey)
+	}
+	if job.Options["engine"] != "chromium" || job.TTLSeconds != 3600 || time.Until(job.Deadline) > 31*time.Second {
+		t.Fatalf("job %+v", job)
+	}
+	second := get(h, "/v1/take?access_key=ak_demo&url=https://example.com&format=png&response_type=binary")
+	if second.Header().Get("X-Cache") != "HIT" || fj.calls.Load() != 1 || second.Body.String() != first.Body.String() {
+		t.Fatalf("hit: %v calls=%d", second.Header(), fj.calls.Load())
+	}
+}
+
+func TestStaleCacheRenders(t *testing.T) {
+	h, store, fj := setup(t)
+	get(h, "/v1/take?access_key=ak_demo&url=https://example.com")
+	key := fj.last.Load().ObjectKey
+	store.put(key, []byte("old"), time.Now().Add(-2*time.Hour)) // older than the 1h TTL
+	rec := get(h, "/v1/take?access_key=ak_demo&url=https://example.com")
+	if rec.Header().Get("X-Cache") != "MISS" || fj.calls.Load() != 2 {
+		t.Fatalf("stale object must re-render: %v calls=%d", rec.Header(), fj.calls.Load())
+	}
+}
+
+func TestCacheIsPerAccount(t *testing.T) {
+	store := newMem()
+	fj := &fakeJobs{store: store}
+	h := New(Deps{
+		Keys:  fakeKeys{"a": {UserID: "u1"}, "b": {UserID: "u2"}},
+		Store: store, Jobs: fj, CacheTTL: time.Hour,
+	})
+	get(h, "/v1/take?access_key=a&url=https://example.com")
+	get(h, "/v1/take?access_key=b&url=https://example.com")
+	if fj.calls.Load() != 2 {
+		t.Fatalf("accounts must not share cache entries, got %d renders", fj.calls.Load())
+	}
+}
+
+func TestSingleflightSharesOneRender(t *testing.T) {
+	h, _, fj := setup(t)
+	fj.delay = 150 * time.Millisecond
+	var wg sync.WaitGroup
+	codes := make(chan int, 8)
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			codes <- get(h, "/v1/take?access_key=ak_demo&url=https://example.com").Code
+		}()
+	}
+	wg.Wait()
+	close(codes)
+	for c := range codes {
+		if c != 200 {
+			t.Fatalf("got %d", c)
+		}
+	}
+	if fj.calls.Load() != 1 {
+		t.Fatalf("want 1 render for 8 identical requests, got %d", fj.calls.Load())
+	}
+}
+
+func TestRenderErrorsMapToHTTP(t *testing.T) {
+	cases := []struct {
+		code   string
+		status int
+		retry  bool
+	}{
+		{"blocked_destination", 422, false},
+		{"navigation_failed", 422, false},
+		{"selector_not_found", 422, false},
+		{"render_timeout", 503, true},
+		{"render_capacity_exceeded", 503, true},
+	}
+	for _, c := range cases {
+		t.Run(c.code, func(t *testing.T) {
+			h, _, fj := setup(t)
+			fj.err = &jobs.RenderError{Code: c.code, Message: "x"}
+			rec := get(h, "/v1/take?access_key=ak_demo&url=https://example.com")
+			if rec.Code != c.status || errCode(t, rec) != c.code {
+				t.Fatalf("%d %s", rec.Code, rec.Body)
+			}
+			if (rec.Header().Get("Retry-After") != "") != c.retry {
+				t.Fatalf("Retry-After = %q", rec.Header().Get("Retry-After"))
+			}
+		})
+	}
+	h, _, fj := setup(t)
+	fj.err = &jobs.RenderError{Code: "made_up", Message: "x"}
+	if rec := get(h, "/v1/take?access_key=ak_demo&url=https://example.com"); rec.Code != 500 || errCode(t, rec) != "internal_error" {
+		t.Fatalf("unknown worker codes must become internal_error: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestResponseTypes(t *testing.T) {
+	h, _, _ := setup(t)
+	rec := get(h, "/v1/take?access_key=ak_demo&url=https://example.com&response_type=json")
+	var body struct {
+		URL         string `json:"url"`
+		ContentType string `json:"content_type"`
+		ExpiresAt   string `json:"expires_at"`
+	}
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &body) != nil || !strings.HasPrefix(body.URL, "https://bucket.example/renders/u1/") || body.ContentType != "image/png" || body.ExpiresAt == "" {
+		t.Fatalf("json: %d %s", rec.Code, rec.Body)
+	}
+	rec = get(h, "/v1/take?access_key=ak_demo&url=https://example.com&response_type=redirect")
+	if rec.Code != http.StatusFound || !strings.HasPrefix(rec.Header().Get("Location"), "https://bucket.example/renders/u1/") {
+		t.Fatalf("redirect: %d %v", rec.Code, rec.Header())
 	}
 }

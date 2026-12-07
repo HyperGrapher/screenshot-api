@@ -41,7 +41,17 @@ Branch `claude/laughing-thompson-n117ee` holds the Spike A and B commits on top 
 
 - [x] 1. `packages/schema`: core options (`url`, `engine`, `format`, `image_quality`, viewport, `device_scale_factor`, `full_page`, `block_ads`, `dark_mode`, `delay`, `timeout`, `response_type`), error codes with HTTP status, `coerceQuery()` for GET strings. `pnpm --filter @repo/schema build` writes `generated/render-options.schema.json` and `error-codes.json` (committed; Go reads them).
 - [x] 2. `packages/db`: Drizzle schema for every PRD table (better-auth defaults + product tables), migration `0000`, `src/crypto.ts` (AES-256-GCM, format `v1:<iv>:<tag>:<ct>`, base64; the Go API must implement the same to read `secret_key_enc`), idempotent seed (plans `free`/`pro`, `demo-user`, key `demo_access_key` / `demo_secret_key` on localhost only; non-local DBs need `ENCRYPTION_KEY` and `DEMO_ACCESS_KEY`). Run `pnpm --filter @repo/db migrate && pnpm --filter @repo/db seed`.
-- [ ] 3-4 below.
+- [x] 3. `apps/api`: `GET /v1/take` end to end against fakes plus real Postgres/NATS.
+  - `sqlc.yaml` reads `packages/db/migrations`; one query (`GetAPIKeyByAccessKey`), cached in memory (`KeyCache`, TTL `KEY_CACHE_TTL_SECONDS`, misses cached too, infra errors not).
+  - `internal/options` validates against an embedded copy of `packages/schema/generated/render-options.schema.json` (refresh with `go generate ./internal/options ./internal/apierr` after `pnpm --filter @repo/schema build`; a test fails on drift). Query values are coerced by the schema's declared types.
+  - Cache key = sha256(engine + canonical JSON of non-default, visual options). `timeout` is excluded too (a longer budget can't change the image); this extends the PRD's exclusion list.
+  - Object key `renders/{user_id}/{cache_key}.{png|jpg|webp}`; freshness uses the object's `LastModified` plus a `ttl` metadata value (seconds) that the worker should set, default `CACHE_TTL_SECONDS`.
+  - `internal/jobs`: embedded JetStream (`RENDER_JOBS`, work-queue, in-process, no TCP port), dispatcher with `WORKER_CONCURRENCY` in flight, retries on 429/unreachable until the job deadline (busy at deadline → `render_capacity_exceeded`, otherwise `render_timeout`).
+  - **Worker contract (step 4):** `POST /render`, `Authorization: Bearer $WORKER_TOKEN`, body `{job_id,user_id,cache_key,object_key,options,ttl_seconds,deadline}`. Success `200 {key,size,mime,timings?}`; busy `429`; failure `{error:{code,message}}` with a code from `packages/schema` (e.g. `422 blocked_destination`). The worker must upload to `object_key` with metadata `ttl`.
+  - Auth today: `X-Access-Key` header or `access_key` query param. `signature`/`expires` are ignored until Phase 3 (signed URLs), so do not treat a signature as verified.
+  - Not yet built (Phase 2/3 per PRD): rate limits, quotas, usage/request-log batching, async jobs, `POST /v1/take`, `/v1/jobs`, `/v1/usage`, `singleflight` across instances.
+  - The R2/MinIO wrapper is only unit-tested; the first real round trip happens in step 4 with MinIO.
+- [ ] 4. `apps/worker`: see below.
 
 ## Next: Phase 1 (vertical slice)
 

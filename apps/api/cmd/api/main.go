@@ -8,45 +8,97 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/auth"
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/config"
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/db"
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/jobs"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/server"
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/storage"
 )
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	slog.SetDefault(logger)
-
-	addr := ":" + envOr("PORT", "8080")
-	srv := &http.Server{
-		Addr:              addr,
-		Handler:           server.New(),
-		ReadHeaderTimeout: 10 * time.Second,
+	if err := run(logger); err != nil {
+		logger.Error("fatal", "err", err)
+		os.Exit(1)
 	}
+}
 
+func run(logger *slog.Logger) error {
+	cfg, err := config.FromEnv()
+	if err != nil {
+		return err
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	queries := db.New(pool)
+	keys := auth.NewKeyCache(func(ctx context.Context, accessKey string) (auth.Key, error) {
+		row, err := queries.GetAPIKeyByAccessKey(ctx, accessKey)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && row.RevokedAt.Valid) {
+			return auth.Key{}, auth.ErrNotFound
+		}
+		if err != nil {
+			return auth.Key{}, err
+		}
+		return auth.Key{ID: row.ID.String(), UserID: row.UserID, SecretEnc: row.SecretKeyEnc}, nil
+	}, cfg.KeyCacheTTL)
+
+	store, err := storage.New(storage.Config{
+		Endpoint: cfg.R2Endpoint, AccessKey: cfg.R2AccessKeyID, Secret: cfg.R2Secret,
+		Bucket: cfg.R2Bucket, Region: cfg.R2Region,
+	})
+	if err != nil {
+		return err
+	}
+
+	concurrency, _ := strconv.Atoi(os.Getenv("WORKER_CONCURRENCY"))
+	queue, err := jobs.NewQueue(ctx, jobs.Config{
+		StoreDir:    cfg.NATSStoreDir,
+		Concurrency: concurrency,
+		Renderer:    &jobs.HTTPRenderer{BaseURL: cfg.WorkerURL, Token: cfg.WorkerToken, Client: &http.Client{}},
+	})
+	if err != nil {
+		return err
+	}
+	defer queue.Close()
+
+	srv := &http.Server{
+		Addr: ":" + cfg.Port,
+		Handler: server.New(server.Deps{
+			Keys: keys, Store: store, Jobs: queue,
+			Ready: func() bool {
+				pctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				return queue.Ready() && pool.Ping(pctx) == nil
+			},
+			CacheTTL: cfg.CacheTTL, PresignTTL: cfg.PresignTTL,
+		}),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
 	go func() {
-		logger.Info("api listening", "addr", addr)
+		logger.Info("api listening", "addr", srv.Addr)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Error("listen", "err", err)
-			os.Exit(1)
+			stop()
 		}
 	}()
 
 	<-ctx.Done()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if err := srv.Shutdown(shutdownCtx); err != nil {
-		logger.Error("shutdown", "err", err)
-	}
-}
-
-func envOr(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return fallback
+	return srv.Shutdown(shutdownCtx)
 }
