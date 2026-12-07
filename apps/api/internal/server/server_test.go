@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,11 +17,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/async"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/auth"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/jobs"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/limits"
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/reqlog"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/signing"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/storage"
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/userstore"
 )
 
 type fakeKeys map[string]auth.Key
@@ -187,7 +192,7 @@ func TestMissThenHit(t *testing.T) {
 	if !strings.HasPrefix(job.ObjectKey, "renders/u1/") || !strings.HasSuffix(job.ObjectKey, ".png") {
 		t.Fatalf("object key %q", job.ObjectKey)
 	}
-	if job.Options["engine"] != "chromium" || job.TTLSeconds != 3600 || time.Until(job.Deadline) > 31*time.Second {
+	if job.TTLSeconds != 3600 || time.Until(job.Deadline) > 31*time.Second {
 		t.Fatalf("job %+v", job)
 	}
 	second := get(h, "/v1/take?access_key=ak_demo&url=https://example.com&format=png&response_type=binary")
@@ -225,8 +230,8 @@ func TestSingleflightSharesOneRender(t *testing.T) {
 	h, _, fj := setup(t)
 	fj.delay = 150 * time.Millisecond
 	var wg sync.WaitGroup
-	recs := make(chan *httptest.ResponseRecorder, 8)
-	for range 8 {
+	recs := make(chan *httptest.ResponseRecorder, 20)
+	for range 20 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -245,7 +250,7 @@ func TestSingleflightSharesOneRender(t *testing.T) {
 		}
 	}
 	if fj.calls.Load() != 1 {
-		t.Fatalf("want 1 render for 8 identical requests, got %d", fj.calls.Load())
+		t.Fatalf("want 1 render for 20 identical requests, got %d", fj.calls.Load())
 	}
 	if misses != 1 {
 		t.Fatalf("exactly one request (the one that rendered) should be a MISS, got %d", misses)
@@ -520,5 +525,405 @@ func TestCacheAndCacheTTLOptions(t *testing.T) {
 	}
 	if rec := get(h, base+"&cache_ttl=5"); rec.Code != 400 {
 		t.Fatalf("cache_ttl below 60 must be rejected, got %d", rec.Code)
+	}
+}
+
+// ---- async jobs ----
+
+type memJobs struct {
+	mu   sync.Mutex
+	jobs map[string]*async.Job
+	n    int
+}
+
+func newMemJobs() *memJobs { return &memJobs{jobs: map[string]*async.Job{}} }
+
+func (m *memJobs) Create(_ context.Context, j async.Job) (async.Job, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.n++
+	j.ID, j.Status, j.CreatedAt = fmt.Sprintf("job-%d", m.n), async.Queued, time.Now()
+	c := j
+	m.jobs[j.ID] = &c
+	return j, nil
+}
+
+func (m *memJobs) Update(_ context.Context, id, status, result, code string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	j := m.jobs[id]
+	j.Status = status
+	if result != "" {
+		j.ResultKey = result
+	}
+	if code != "" {
+		j.ErrorCode = code
+	}
+	if status == async.Succeeded || status == async.Failed {
+		j.FinishedAt = time.Now()
+	}
+	return nil
+}
+
+func (m *memJobs) Get(_ context.Context, id, userID string) (async.Job, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if j, ok := m.jobs[id]; ok && j.UserID == userID {
+		return *j, nil
+	}
+	return async.Job{}, async.ErrNotFound
+}
+
+func (m *memJobs) Unfinished(context.Context) ([]async.Job, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []async.Job
+	for _, j := range m.jobs {
+		if j.Status == async.Queued || j.Status == async.Running {
+			out = append(out, *j)
+		}
+	}
+	return out, nil
+}
+
+type notified struct {
+	job    async.Job
+	secret string
+}
+type fakeNotifier struct {
+	mu  sync.Mutex
+	got []notified
+}
+
+func (f *fakeNotifier) Notify(j async.Job, secret string) {
+	f.mu.Lock()
+	f.got = append(f.got, notified{j, secret})
+	f.mu.Unlock()
+}
+
+func asyncSetup(t *testing.T) (*API, *memJobs, *fakeJobs, *fakeNotifier) {
+	t.Helper()
+	store := newMem()
+	fj := &fakeJobs{store: store}
+	mj, nt := newMemJobs(), &fakeNotifier{}
+	api := NewAPI(Deps{
+		Keys: fakeKeys{
+			"ak_demo":  {ID: "k1", UserID: "u1", Secret: "sk_demo"},
+			"ak_other": {ID: "k2", UserID: "u2", Secret: "sk_other"},
+		},
+		Store: store, Jobs: fj, CacheTTL: time.Hour, PresignTTL: time.Minute,
+		Limits: limits.New(nil), Async: mj, Webhooks: nt,
+		KeyByID: func(_ context.Context, id string) (auth.Key, error) {
+			return auth.Key{ID: id, UserID: "u1", Secret: "sk_demo"}, nil
+		},
+	})
+	return api, mj, fj, nt
+}
+
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func jobBody(t *testing.T, rec *httptest.ResponseRecorder) map[string]any {
+	t.Helper()
+	var b map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &b); err != nil {
+		t.Fatalf("bad json %q", rec.Body.String())
+	}
+	return b
+}
+
+func TestAsyncJobLifecycle(t *testing.T) {
+	api, _, fj, nt := asyncSetup(t)
+	fj.delay = 50 * time.Millisecond
+	rec := get(api, "/v1/take?url=https%3A%2F%2Fexample.com&async=true&webhook_url=https%3A%2F%2Fhooks.example%2Fx", "X-Access-Key", "ak_demo")
+	if rec.Code != 202 {
+		t.Fatalf("want 202, got %d %s", rec.Code, rec.Body)
+	}
+	b := jobBody(t, rec)
+	id, _ := b["job_id"].(string)
+	if id == "" || b["status"] != "queued" || b["status_url"] != "/v1/jobs/"+id {
+		t.Fatalf("bad accept body %v", b)
+	}
+
+	waitFor(t, "job to succeed", func() bool {
+		return jobBody(t, get(api, "/v1/jobs/"+id, "X-Access-Key", "ak_demo"))["status"] == "succeeded"
+	})
+	done := jobBody(t, get(api, "/v1/jobs/"+id, "X-Access-Key", "ak_demo"))
+	res, _ := done["result"].(map[string]any)
+	if res == nil || res["url"] == "" || done["finished_at"] == nil {
+		t.Fatalf("succeeded job needs a result url and finished_at: %v", done)
+	}
+
+	waitFor(t, "webhook", func() bool { nt.mu.Lock(); defer nt.mu.Unlock(); return len(nt.got) == 1 })
+	if n := nt.got[0]; n.job.ID != id || n.job.Status != async.Succeeded || n.secret != "sk_demo" || n.job.WebhookURL != "https://hooks.example/x" {
+		t.Fatalf("webhook got %+v", n)
+	}
+
+	// Another account must not see the job.
+	if rec := get(api, "/v1/jobs/"+id, "X-Access-Key", "ak_other"); rec.Code != 404 || errCode(t, rec) != "job_not_found" {
+		t.Fatalf("cross-account read: %d %s", rec.Code, rec.Body)
+	}
+	if rec := get(api, "/v1/jobs/nope", "X-Access-Key", "ak_demo"); rec.Code != 404 {
+		t.Fatalf("unknown job: %d", rec.Code)
+	}
+	if rec := get(api, "/v1/jobs/"+id); rec.Code != 401 {
+		t.Fatalf("unauthenticated: %d", rec.Code)
+	}
+}
+
+func TestAsyncFailureIsReported(t *testing.T) {
+	api, _, fj, nt := asyncSetup(t)
+	fj.err = &jobs.RenderError{Code: "navigation_failed", Message: "boom"}
+	rec := get(api, "/v1/take?url=https%3A%2F%2Fexample.com&async=true&webhook_url=https%3A%2F%2Fhooks.example%2Fx", "X-Access-Key", "ak_demo")
+	id, _ := jobBody(t, rec)["job_id"].(string)
+	waitFor(t, "job to fail", func() bool {
+		return jobBody(t, get(api, "/v1/jobs/"+id, "X-Access-Key", "ak_demo"))["status"] == "failed"
+	})
+	e, _ := jobBody(t, get(api, "/v1/jobs/"+id, "X-Access-Key", "ak_demo"))["error"].(map[string]any)
+	if e["code"] != "navigation_failed" {
+		t.Fatalf("error %v", e)
+	}
+	waitFor(t, "failure webhook", func() bool { nt.mu.Lock(); defer nt.mu.Unlock(); return len(nt.got) == 1 })
+	if nt.got[0].job.Status != async.Failed || nt.got[0].job.ErrorCode != "navigation_failed" {
+		t.Fatalf("webhook %+v", nt.got[0])
+	}
+}
+
+func TestAsyncSharesCacheAndRejectsBadInput(t *testing.T) {
+	api, mj, fj, _ := asyncSetup(t)
+	for range 2 {
+		rec := get(api, "/v1/take?url=https%3A%2F%2Fexample.com&async=true", "X-Access-Key", "ak_demo")
+		id, _ := jobBody(t, rec)["job_id"].(string)
+		waitFor(t, "job", func() bool { j, _ := mj.Get(context.Background(), id, "u1"); return j.Status == async.Succeeded })
+	}
+	if fj.calls.Load() != 1 {
+		t.Fatalf("second identical async job must hit the cache, renders = %d", fj.calls.Load())
+	}
+	// webhook without async and an unreachable-by-validation scheme are rejected before any job exists.
+	for _, q := range []string{"webhook_url=https%3A%2F%2Fh.example", "async=true&webhook_url=ftp%3A%2F%2Fh.example"} {
+		if rec := get(api, "/v1/take?url=https%3A%2F%2Fexample.com&"+q, "X-Access-Key", "ak_demo"); rec.Code != 400 {
+			t.Fatalf("%s: got %d", q, rec.Code)
+		}
+	}
+	if len(mj.jobs) != 2 {
+		t.Fatalf("rejected requests must not create jobs, have %d", len(mj.jobs))
+	}
+}
+
+func TestResumeRestartsUnfinishedJobs(t *testing.T) {
+	api, mj, fj, nt := asyncSetup(t)
+	j, _ := mj.Create(context.Background(), async.Job{
+		UserID: "u1", APIKeyID: "k1", WebhookURL: "https://hooks.example/x",
+		Options: map[string]any{"url": "https://example.com", "format": "png", "timeout": float64(5), "cache": true},
+	})
+	api.Resume(context.Background())
+	api.Wait()
+	got, _ := mj.Get(context.Background(), j.ID, "u1")
+	if got.Status != async.Succeeded || fj.calls.Load() != 1 {
+		t.Fatalf("job %+v, renders %d", got, fj.calls.Load())
+	}
+	if len(nt.got) != 1 {
+		t.Fatal("resumed job should still notify its webhook")
+	}
+}
+
+func TestWebhookURLIsVettedBeforeAJobExists(t *testing.T) {
+	api, mj, _, _ := asyncSetup(t)
+	api.s.CheckWebhookURL = func(_ context.Context, raw string) error {
+		if strings.Contains(raw, "internal") {
+			return errors.New("must point to a public address")
+		}
+		return nil
+	}
+	rec := get(api, "/v1/take?url=https%3A%2F%2Fexample.com&async=true&webhook_url=http%3A%2F%2Finternal.example%2Fx", "X-Access-Key", "ak_demo")
+	if rec.Code != 400 || errCode(t, rec) != "invalid_options" || !strings.Contains(rec.Body.String(), "public address") {
+		t.Fatalf("got %d %s", rec.Code, rec.Body)
+	}
+	if len(mj.jobs) != 0 {
+		t.Fatal("no job may be created for a rejected webhook URL")
+	}
+}
+
+// ---- storage targets ----
+
+type fakeTargets map[string]userstore.Target // key: userID + "/" + id
+
+func (f fakeTargets) Get(_ context.Context, id, userID string) (userstore.Target, error) {
+	if t, ok := f[userID+"/"+id]; ok {
+		return t, nil
+	}
+	return userstore.Target{}, userstore.ErrNotFound
+}
+
+type fakeUploader struct {
+	mu   sync.Mutex
+	puts []struct{ Target, Key, Mime, Body string }
+	err  error
+}
+
+func (f *fakeUploader) Put(_ context.Context, t userstore.Target, key, mime string, body io.Reader, size int64) error {
+	b, _ := io.ReadAll(body)
+	if int64(len(b)) != size {
+		return fmt.Errorf("size %d != %d", len(b), size)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return f.err
+	}
+	f.puts = append(f.puts, struct{ Target, Key, Mime, Body string }{t.Bucket, key, mime, string(b)})
+	return nil
+}
+
+const tid = "3f1c0f0e-8d2b-4a52-9c57-0b7f6c7d9a11"
+
+func storageSetup(t *testing.T) (*API, *memJobs, *fakeUploader) {
+	t.Helper()
+	api, mj, _, _ := asyncSetup(t)
+	up := &fakeUploader{}
+	api.s.Targets = fakeTargets{"u1/" + tid: {Kind: "r2", Bucket: "my-bucket", AccessKeyID: "a", Secret: "b"}}
+	api.s.Uploader = up
+	return api, mj, up
+}
+
+func TestStorageCopiesRenderToUserBucket(t *testing.T) {
+	api, _, up := storageSetup(t)
+	base := "/v1/take?url=https%3A%2F%2Fexample.com&storage=" + tid
+
+	rec := get(api, base+"&response_type=json", "X-Access-Key", "ak_demo")
+	if rec.Code != 200 {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	st, _ := jobBody(t, rec)["stored"].(map[string]any)
+	if st["bucket"] != "my-bucket" || !strings.HasPrefix(st["key"].(string), "screenshots/") || !strings.HasSuffix(st["key"].(string), ".png") {
+		t.Fatalf("stored %v", st)
+	}
+	if len(up.puts) != 1 || up.puts[0].Mime != "image/png" || !strings.HasPrefix(up.puts[0].Body, "\x89PNG-fake-") {
+		t.Fatalf("uploads %+v", up.puts)
+	}
+
+	// Binary response: same bytes plus headers, custom path, and the cached render is copied again.
+	rec = get(api, base+"&storage_path=shots%2Fhome.png", "X-Access-Key", "ak_demo")
+	if rec.Code != 200 || rec.Header().Get("X-Stored-Key") != "shots/home.png" || rec.Header().Get("X-Stored-Bucket") != "my-bucket" {
+		t.Fatalf("%d %v", rec.Code, rec.Header())
+	}
+	if len(up.puts) != 2 || up.puts[1].Key != "shots/home.png" {
+		t.Fatalf("uploads %+v", up.puts)
+	}
+}
+
+func TestStorageRejectsUnknownOrForeignTargetsAndReportsUploadFailure(t *testing.T) {
+	api, _, up := storageSetup(t)
+	// A target that belongs to someone else is indistinguishable from a missing one.
+	for _, id := range []string{"00000000-0000-4000-8000-000000000000", tid} {
+		hdr := "ak_demo"
+		if id == tid {
+			hdr = "ak_other"
+		}
+		rec := get(api, "/v1/take?url=https%3A%2F%2Fexample.com&storage="+id, "X-Access-Key", hdr)
+		if rec.Code != 400 || !strings.Contains(rec.Body.String(), "unknown storage target") {
+			t.Fatalf("%s: %d %s", id, rec.Code, rec.Body)
+		}
+	}
+	up.err = errors.New("AccessDenied: secret-detail")
+	rec := get(api, "/v1/take?url=https%3A%2F%2Fexample.com&storage="+tid, "X-Access-Key", "ak_demo")
+	if rec.Code != 502 || errCode(t, rec) != "storage_upload_failed" || strings.Contains(rec.Body.String(), "secret-detail") {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestStorageWithAsyncJobs(t *testing.T) {
+	api, mj, up := storageSetup(t)
+	rec := get(api, "/v1/take?url=https%3A%2F%2Fexample.com&async=true&storage="+tid+"&storage_path=a%2Fb.png", "X-Access-Key", "ak_demo")
+	id, _ := jobBody(t, rec)["job_id"].(string)
+	waitFor(t, "job", func() bool { j, _ := mj.Get(context.Background(), id, "u1"); return j.Status == async.Succeeded })
+	st, _ := jobBody(t, get(api, "/v1/jobs/"+id, "X-Access-Key", "ak_demo"))["stored"].(map[string]any)
+	if st["bucket"] != "my-bucket" || st["key"] != "a/b.png" || len(up.puts) != 1 {
+		t.Fatalf("stored %v, puts %+v", st, up.puts)
+	}
+
+	up.err = errors.New("boom")
+	rec = get(api, "/v1/take?url=https%3A%2F%2Fother.example&async=true&storage="+tid, "X-Access-Key", "ak_demo")
+	id, _ = jobBody(t, rec)["job_id"].(string)
+	waitFor(t, "failed job", func() bool { j, _ := mj.Get(context.Background(), id, "u1"); return j.Status == async.Failed })
+	if j, _ := mj.Get(context.Background(), id, "u1"); j.ErrorCode != "storage_upload_failed" {
+		t.Fatalf("job %+v", j)
+	}
+}
+
+// ---- request log and usage ----
+
+type logSink struct {
+	mu   sync.Mutex
+	rows []reqlog.Entry
+}
+
+func (l *logSink) WriteBatch(_ context.Context, b []reqlog.Entry) error {
+	l.mu.Lock()
+	l.rows = append(l.rows, b...)
+	l.mu.Unlock()
+	return nil
+}
+
+func TestRequestLogRecordsAuthenticatedRequests(t *testing.T) {
+	api, _, fj, _ := asyncSetup(t)
+	sink := &logSink{}
+	w := reqlog.New(sink, 100)
+	_ = fj
+	d := api.s.Deps
+	d.Requests = w
+	h := NewAPI(d)
+
+	get(h, "/v1/take?url=https%3A%2F%2Fexample.com%2Fsecret-path%3Ftoken%3Dabc", "X-Access-Key", "ak_demo") // miss
+	get(h, "/v1/take?url=https%3A%2F%2Fexample.com%2Fsecret-path%3Ftoken%3Dabc", "X-Access-Key", "ak_demo") // hit
+	get(h, "/v1/take?url=ftp%3A%2F%2Fexample.com", "X-Access-Key", "ak_demo")                               // invalid
+	get(h, "/v1/take?url=https%3A%2F%2Fexample.com")                                                        // unauthenticated
+	w.Flush(context.Background())
+
+	if len(sink.rows) != 3 {
+		t.Fatalf("want 3 rows (the unauthenticated request has no owner), got %+v", sink.rows)
+	}
+	miss, hit, bad := sink.rows[0], sink.rows[1], sink.rows[2]
+	if miss.Status != 200 || miss.CacheHit || miss.Source != "url" || miss.TargetHost != "example.com" || miss.UserID != "u1" || miss.APIKeyID != "k1" || miss.Bytes == 0 || miss.ObjectKey == "" {
+		t.Fatalf("miss row %+v", miss)
+	}
+	if strings.Contains(miss.TargetHost, "secret") || strings.Contains(miss.ObjectKey, "secret") {
+		t.Fatal("the URL path and query must not be logged")
+	}
+	if !hit.CacheHit || hit.Status != 200 {
+		t.Fatalf("hit row %+v", hit)
+	}
+	if bad.Status != 400 || bad.ErrorCode != "invalid_options" {
+		t.Fatalf("invalid row %+v", bad)
+	}
+}
+
+func TestUsageEndpoint(t *testing.T) {
+	now := time.Now()
+	h, _ := limitedSetup(t, auth.Plan{
+		RatePerMinute: 60, MonthlyQuota: 10, MaxConcurrency: 2, PeriodStart: now.Add(-time.Hour), PeriodEnd: now.Add(time.Hour),
+	})
+	get(h, "/v1/take?url=https%3A%2F%2Fa.example", "X-Access-Key", "ak_demo")
+	get(h, "/v1/take?url=https%3A%2F%2Fa.example", "X-Access-Key", "ak_demo") // cache hit
+	rec := get(h, "/v1/usage", "X-Access-Key", "ak_demo")
+	if rec.Code != 200 {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	b := jobBody(t, rec)
+	u, _ := b["usage"].(map[string]any)
+	l, _ := b["limits"].(map[string]any)
+	if u["renders"] != float64(1) || u["cache_hits"] != float64(1) || u["remaining"] != float64(9) || l["monthly_quota"] != float64(10) || l["max_concurrency"] != float64(2) {
+		t.Fatalf("body %v", b)
+	}
+	if rec := get(h, "/v1/usage"); rec.Code != 401 {
+		t.Fatalf("unauthenticated: %d", rec.Code)
 	}
 }

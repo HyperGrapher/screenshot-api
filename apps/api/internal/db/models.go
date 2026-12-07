@@ -46,6 +46,7 @@ type Job struct {
 	WebhookUrl pgtype.Text
 	CreatedAt  pgtype.Timestamptz
 	FinishedAt pgtype.Timestamptz
+	ApiKeyID   pgtype.UUID
 }
 
 type Plan struct {
@@ -64,7 +65,6 @@ type Request struct {
 	CreatedAt  pgtype.Timestamptz
 	Source     string
 	TargetHost pgtype.Text
-	Engine     string
 	Format     string
 	Status     int32
 	ErrorCode  pgtype.Text

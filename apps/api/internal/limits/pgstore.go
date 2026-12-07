@@ -14,10 +14,10 @@ type PGStore struct{ Q db.Querier }
 
 func ts(t time.Time) pgtype.Timestamptz { return pgtype.Timestamptz{Time: t, Valid: true} }
 
-// Load returns renders already counted in the period.
-func (s PGStore) Load(ctx context.Context, userID string, periodStart time.Time) (int, error) {
-	n, err := s.Q.GetUsageRenders(ctx, db.GetUsageRendersParams{UserID: userID, PeriodStart: ts(periodStart)})
-	return int(n), err
+// Load returns the persisted counters for the period.
+func (s PGStore) Load(ctx context.Context, userID string, periodStart time.Time) (Usage, error) {
+	r, err := s.Q.GetUsage(ctx, db.GetUsageParams{UserID: userID, PeriodStart: ts(periodStart)})
+	return Usage{UserID: userID, PeriodStart: periodStart, Renders: int(r.Renders), CacheHits: int(r.CacheHits), Failures: int(r.Failures)}, err
 }
 
 // Add upserts increments.

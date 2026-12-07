@@ -20,9 +20,9 @@ type Usage struct {
 	Failures    int
 }
 
-// Store persists usage. Load returns renders already counted for the period.
+// Store persists usage. Load returns the counts already persisted for the period.
 type Store interface {
-	Load(ctx context.Context, userID string, periodStart time.Time) (renders int, err error)
+	Load(ctx context.Context, userID string, periodStart time.Time) (Usage, error)
 	Add(ctx context.Context, u Usage) error
 }
 
@@ -34,8 +34,8 @@ type bucket struct {
 
 type counter struct {
 	loaded bool
-	base   int // renders persisted in the database when first seen
-	local  int // renders counted here since (flushed or not)
+	base   Usage // persisted in the database when first seen
+	local  Usage // counted here since (flushed or not)
 	// pending is what Flush still has to write.
 	pending Usage
 }
@@ -148,7 +148,23 @@ func (l *Limits) QuotaLeft(ctx context.Context, userID string, p auth.Plan) (boo
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return c.base+c.local < p.MonthlyQuota, nil
+	return c.base.Renders+c.local.Renders < p.MonthlyQuota, nil
+}
+
+// Snapshot returns the user's totals for the plan period (persisted plus not yet flushed).
+func (l *Limits) Snapshot(ctx context.Context, userID string, p auth.Plan) (Usage, error) {
+	c, err := l.counterFor(ctx, userID, p)
+	if err != nil {
+		return Usage{}, err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return Usage{
+		UserID: userID, PeriodStart: p.PeriodStart,
+		Renders:   c.base.Renders + c.local.Renders,
+		CacheHits: c.base.CacheHits + c.local.CacheHits,
+		Failures:  c.base.Failures + c.local.Failures,
+	}, nil
 }
 
 // Kind of metered outcome.
@@ -175,11 +191,13 @@ func (l *Limits) Record(ctx context.Context, userID string, p auth.Plan, k Kind)
 	defer l.mu.Unlock()
 	switch k {
 	case Render:
-		c.local++
+		c.local.Renders++
 		c.pending.Renders++
 	case CacheHit:
+		c.local.CacheHits++
 		c.pending.CacheHits++
 	case Failure:
+		c.local.Failures++
 		c.pending.Failures++
 	}
 }

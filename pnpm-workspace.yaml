@@ -3,15 +3,15 @@ packages:
   - apps/worker
   - packages/*
 
+catalog:
+  "@types/node": 22.20.7
+  effect: 4.2.1
+  tsx: 4.23.15
+  typescript: 6.0.3
+  vitest: 5.1.2
+  zod: 4.6.7
+
 onlyBuiltDependencies:
   - "@biomejs/biome"
   - esbuild
   - sharp
-
-catalog:
-  "@types/node": 22.20.7
-  typescript: 6.0.3
-  vitest: 5.1.2
-  zod: 4.6.7
-  effect: 4.2.1
-  tsx: 4.23.15

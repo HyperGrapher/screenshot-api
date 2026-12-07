@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
+  CROSS_FIELD_RULES,
   coerceQuery,
   LIMITS,
   RenderJob,
@@ -18,7 +19,6 @@ describe('RenderOptions defaults', () => {
   it('fills every default', () => {
     expect(RenderOptions.parse({ url: 'https://example.com' })).toEqual({
       url: 'https://example.com',
-      engine: 'chromium',
       format: 'png',
       image_quality: 80,
       pdf_paper_format: 'A4',
@@ -36,6 +36,7 @@ describe('RenderOptions defaults', () => {
       timeout: 30,
       response_type: 'binary',
       cache: true,
+      async: false,
     });
   });
 });
@@ -57,7 +58,7 @@ describe('RenderOptions bounds', () => {
   it('rejects non-integer viewport and bad enums', () => {
     expect(parse({ viewport_width: 100.5 }).success).toBe(false);
     expect(parse({ format: 'gif' }).success).toBe(false);
-    expect(parse({ engine: 'webkit' }).success).toBe(false);
+    expect(parse({ engine: 'chromium' }).success).toBe(false); // there is no engine option
     expect(parse({ response_type: 'stream' }).success).toBe(false);
   });
 
@@ -87,14 +88,54 @@ describe('input and cross-field rules', () => {
     expect(parse({ selector: '#a', format: 'pdf' }).success).toBe(false);
   });
 
-  it('emits both rules into the generated JSON Schema', () => {
+  it('emits every cross-field rule into the generated JSON Schema', () => {
     const generated = JSON.parse(
       readFileSync(
         join(import.meta.dirname, '..', 'generated', 'render-options.schema.json'),
         'utf8',
       ),
     ) as { allOf: unknown[] };
-    expect(generated.allOf).toHaveLength(2);
+    expect(generated.allOf).toHaveLength(CROSS_FIELD_RULES.length);
+  });
+});
+
+describe('async and webhook_url', () => {
+  const base = { url: 'https://example.com' };
+  it('accepts a webhook with async', () => {
+    expect(
+      RenderOptions.safeParse({ ...base, async: true, webhook_url: 'https://hooks.example/x' })
+        .success,
+    ).toBe(true);
+  });
+  it('rejects a webhook without async=true', () => {
+    for (const extra of [{}, { async: false }]) {
+      const r = RenderOptions.safeParse({
+        ...base,
+        webhook_url: 'https://hooks.example/x',
+        ...extra,
+      });
+      expect(r.success).toBe(false);
+    }
+  });
+  it('only allows http(s) webhooks', () => {
+    expect(
+      RenderOptions.safeParse({ ...base, async: true, webhook_url: 'ftp://x.example/' }).success,
+    ).toBe(false);
+  });
+});
+
+describe('storage options', () => {
+  const base = { url: 'https://example.com', storage: '3f1c0f0e-8d2b-4a52-9c57-0b7f6c7d9a11' };
+  it('accepts a target id with an optional relative path', () => {
+    expect(RenderOptions.safeParse(base).success).toBe(true);
+    expect(RenderOptions.safeParse({ ...base, storage_path: 'shots/home.png' }).success).toBe(true);
+  });
+  it.each(['/abs.png', '../up.png', 'a/../b.png'])('rejects path %s', (storage_path) => {
+    expect(RenderOptions.safeParse({ ...base, storage_path }).success).toBe(false);
+  });
+  it('requires storage for storage_path and a uuid target', () => {
+    expect(RenderOptions.safeParse({ url: base.url, storage_path: 'x.png' }).success).toBe(false);
+    expect(RenderOptions.safeParse({ url: base.url, storage: 'not-a-uuid' }).success).toBe(false);
   });
 });
 
@@ -193,7 +234,7 @@ describe('RenderJob', () => {
 
   it('accepts what the Go API sends (RFC 3339 with nanoseconds) and applies option defaults', () => {
     const parsed = RenderJob.parse(job);
-    expect(parsed.options.engine).toBe('chromium');
+    expect(parsed.options.format).toBe('png');
   });
 
   it('rejects bad deadlines and invalid options', () => {

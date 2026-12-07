@@ -1,6 +1,6 @@
 # 0003. Render engines: Chromium vs Obscura (Spike B)
 
-Date: 2026-12-07 · Status: **accepted**
+Date: 2026-12-07 · Status: **superseded by ADR 0007** (Obscura dropped; Chromium only)
 
 ## Context
 

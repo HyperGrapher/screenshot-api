@@ -16,6 +16,9 @@ import (
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/options"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/signing"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/storage"
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/telemetry"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 var extensions = map[string]string{"png": "png", "jpeg": "jpg", "webp": "webp", "pdf": "pdf"}
@@ -102,10 +105,16 @@ func (s *server) take(w http.ResponseWriter, r *http.Request, parse func() (opti
 	reqID := newRequestID()
 	log := slog.With("request_id", reqID)
 
+	ctx := r.Context()
+	_, authSpan := telemetry.Start(ctx, "auth")
 	key, ok := s.authenticate(w, r, reqID, log)
+	authSpan.End()
 	if !ok {
 		return
 	}
+	trace.SpanFromContext(ctx).SetAttributes(attribute.String("request_id", reqID), attribute.String("user_id", key.UserID))
+	entry := note(w)
+	entry.UserID, entry.APIKeyID = key.UserID, key.ID
 	if s.Limits != nil {
 		if ok, wait := s.Limits.Allow(key.UserID, key.Plan); !ok {
 			writeErrorAfter(w, reqID, "rate_limited", "Too many requests. Slow down and retry.", nil, wait)
@@ -121,14 +130,10 @@ func (s *server) take(w http.ResponseWriter, r *http.Request, parse func() (opti
 				key.Plan.PeriodEnd.Sub(s.Now()))
 			return
 		}
-		release, ok := s.Limits.Acquire(key.UserID, key.Plan)
-		if !ok {
-			writeError(w, reqID, "rate_limited", "Too many concurrent renders for this plan.", nil)
-			return
-		}
-		defer release()
 	}
+	_, valSpan := telemetry.Start(ctx, "validate")
 	opts, err := parse()
+	valSpan.End()
 	var ve *options.ValidationError
 	if errors.As(err, &ve) {
 		writeError(w, reqID, "invalid_options", "One or more options are invalid.", ve.Details)
@@ -139,16 +144,49 @@ func (s *server) take(w http.ResponseWriter, r *http.Request, parse func() (opti
 		writeError(w, reqID, "internal_error", "Could not validate options.", nil)
 		return
 	}
+	entry.Source, entry.TargetHost = sourceOf(opts)
+	entry.Format = opts.String("format")
 	cacheKey, err := opts.CacheKey()
 	if err != nil {
 		log.Error("cache key", "err", err)
 		writeError(w, reqID, "internal_error", "Could not compute the cache key.", nil)
 		return
 	}
-	objectKey := "renders/" + key.UserID + "/" + cacheKey + "." + extensions[opts.String("format")]
-	log = log.With("user_id", key.UserID, "engine", opts.String("engine"), "cache_key", cacheKey)
+	if hook := opts.String("webhook_url"); hook != "" && s.CheckWebhookURL != nil {
+		if err := s.CheckWebhookURL(r.Context(), hook); err != nil {
+			writeError(w, reqID, "invalid_options", "One or more options are invalid.",
+				[]options.Detail{{Field: "webhook_url", Message: err.Error()}})
+			return
+		}
+	}
+	target, err := s.lookupTarget(r.Context(), key, opts)
+	switch {
+	case errors.Is(err, errNoTarget):
+		writeError(w, reqID, "invalid_options", "One or more options are invalid.",
+			[]options.Detail{{Field: "storage", Message: "unknown storage target."}})
+		return
+	case err != nil:
+		log.Error("storage target", "err", err)
+		writeError(w, reqID, "internal_error", "Could not load the storage target.", nil)
+		return
+	}
+	objectKey := objectKeyFor(key.UserID, cacheKey, opts)
+	log = log.With("trace_id", trace.SpanContextFromContext(ctx).TraceID().String(), "user_id", key.UserID, "cache_key", cacheKey)
 
-	out, err := s.render(r.Context(), key, opts, cacheKey, objectKey)
+	if opts.Bool("async") {
+		s.accept(w, reqID, key, opts, log)
+		return
+	}
+	if s.Limits != nil {
+		release, ok := s.Limits.Acquire(key.UserID, key.Plan)
+		if !ok {
+			writeError(w, reqID, "rate_limited", "Too many concurrent renders for this plan.", nil)
+			return
+		}
+		defer release()
+	}
+
+	out, err := s.render(ctx, key, opts, cacheKey, objectKey)
 	if err != nil {
 		s.record(r.Context(), key, limits.Failure)
 		var re *jobs.RenderError
@@ -166,8 +204,27 @@ func (s *server) take(w http.ResponseWriter, r *http.Request, parse func() (opti
 	} else {
 		s.record(r.Context(), key, limits.Render)
 	}
+	entry.CacheHit, entry.Bytes, entry.ObjectKey = out.cached, out.size, out.key
+	var copied *stored
+	if target != nil {
+		cctx, copySpan := telemetry.Start(ctx, "storage.copy")
+		dst, err := s.copyToTarget(cctx, *target, opts, cacheKey, out)
+		copySpan.End()
+		if err != nil {
+			log.Error("storage upload", "err", err)
+			writeError(w, reqID, "storage_upload_failed", "The render could not be copied to your storage target.", nil)
+			return
+		}
+		copied = &dst
+	}
 	log.Info("take", "cache_hit", out.cached, "bytes", out.size)
-	s.respond(w, r, reqID, opts.String("response_type"), out)
+	_, respSpan := telemetry.Start(ctx, "respond")
+	s.respond(w, r, reqID, opts.String("response_type"), out, copied)
+	respSpan.End()
+}
+
+func objectKeyFor(userID, cacheKey string, opts options.Options) string {
+	return "renders/" + userID + "/" + cacheKey + "." + extensions[opts.String("format")]
 }
 
 func (s *server) record(ctx context.Context, key auth.Key, k limits.Kind) {
@@ -186,22 +243,29 @@ func (s *server) render(ctx context.Context, key auth.Key, opts options.Options,
 		ttl = time.Duration(requested) * time.Second
 	}
 	if opts.Bool("cache") {
-		info, err := s.Store.Head(ctx, objectKey)
+		lctx, lookup := telemetry.Start(ctx, "cache.lookup")
+		info, err := s.Store.Head(lctx, objectKey)
+		lookup.End()
 		switch {
 		case err == nil && requested > 0 && s.Now().Before(info.CreatedAt.Add(ttl)),
 			err == nil && requested == 0 && info.Fresh(s.Now(), s.CacheTTL):
+			telemetry.RecordCache(ctx, true)
 			return rendered{key: objectKey, cached: true, size: info.Size, mime: info.ContentType}, nil
 		case err != nil && !errors.Is(err, storage.ErrNotFound):
 			return rendered{}, err
 		}
 	}
 
+	telemetry.RecordCache(ctx, false)
 	led := false
+	fctx, flightSpan := telemetry.Start(ctx, "render", attribute.String("format", opts.String("format")))
+	defer flightSpan.End()
 	v, err, _ := s.flight.Do(objectKey, func() (any, error) {
 		led = true
+		began := time.Now()
 		timeout := time.Duration(opts.Float("timeout") * float64(time.Second))
 		// Detached from the first caller: if it disconnects, the others still need the render.
-		jctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout+5*time.Second)
+		jctx, cancel := context.WithTimeout(context.WithoutCancel(fctx), timeout+5*time.Second)
 		defer cancel()
 		res, err := s.Jobs.Submit(jctx, jobs.Job{
 			ID:         newRequestID(),
@@ -213,25 +277,32 @@ func (s *server) render(ctx context.Context, key auth.Key, opts options.Options,
 			Deadline:   s.Now().Add(timeout),
 		})
 		if err != nil {
+			telemetry.RecordRender(ctx, "error", time.Since(began))
 			return nil, err
 		}
+		telemetry.RecordRender(ctx, "ok", time.Since(began))
 		return rendered{key: res.Key, size: res.Size, mime: res.Mime, timings: res.Timings}, nil
 	})
 	if err != nil {
 		return rendered{}, err
 	}
 	out := v.(rendered)
+	flightSpan.SetAttributes(attribute.Bool("shared", !led))
 	out.cached = !led // singleflight's shared flag is also true for the leader, so track leadership ourselves
 	return out, nil
 }
 
-func (s *server) respond(w http.ResponseWriter, r *http.Request, reqID, responseType string, out rendered) {
+func (s *server) respond(w http.ResponseWriter, r *http.Request, reqID, responseType string, out rendered, copied *stored) {
 	w.Header().Set("X-Request-Id", reqID)
 	cacheHdr := "MISS"
 	if out.cached {
 		cacheHdr = "HIT"
 	}
 	w.Header().Set("X-Cache", cacheHdr)
+	if copied != nil {
+		w.Header().Set("X-Stored-Bucket", copied.Bucket)
+		w.Header().Set("X-Stored-Key", copied.Key)
+	}
 
 	switch responseType {
 	case "json", "redirect":
@@ -245,13 +316,17 @@ func (s *server) respond(w http.ResponseWriter, r *http.Request, reqID, response
 			http.Redirect(w, r, url, http.StatusFound)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{
+		body := map[string]any{
 			"url":          url,
 			"expires_at":   s.Now().Add(s.PresignTTL).UTC().Format(time.RFC3339),
 			"content_type": out.mime,
 			"size":         out.size,
 			"cache_hit":    out.cached,
-		})
+		}
+		if copied != nil {
+			body["stored"] = copied.json()
+		}
+		writeJSON(w, http.StatusOK, body)
 	default:
 		body, info, err := s.Store.Get(r.Context(), out.key)
 		if err != nil {

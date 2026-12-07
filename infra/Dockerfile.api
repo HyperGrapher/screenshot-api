@@ -1,0 +1,13 @@
+# Build context: repository root (see docs/DEPLOY.md).
+FROM golang:1.24 AS build
+ENV GOTOOLCHAIN=auto CGO_ENABLED=0
+WORKDIR /src
+COPY apps/api/go.mod apps/api/go.sum ./
+RUN go mod download
+COPY apps/api/ .
+RUN go build -trimpath -ldflags="-s -w" -o /out/api ./cmd/api
+
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY --from=build /out/api /api
+# NATS JetStream's file store lives on the mounted volume (see fly.api.toml).
+ENTRYPOINT ["/api"]

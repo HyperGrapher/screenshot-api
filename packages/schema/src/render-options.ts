@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import { DEFAULT_ENGINE, Engine } from './engine';
 
 /** Hard limits (PRD: "Security" → Limits). Shared with the worker. */
 export const LIMITS = {
@@ -61,7 +60,6 @@ export const RenderOptionsObject = z
       .describe('Markdown to render as a styled page.'),
 
     // --- output ---
-    engine: Engine.default(DEFAULT_ENGINE).describe('Render engine.'),
     format: Format.default('png'),
     image_quality: z.number().int().min(1).max(100).default(80).describe('jpeg/webp quality.'),
     pdf_paper_format: z.enum(['A3', 'A4', 'Letter', 'Legal']).default('A4'),
@@ -127,6 +125,32 @@ export const RenderOptionsObject = z
       .max(LIMITS.maxCacheTtlSeconds)
       .optional()
       .describe('Seconds a cached render stays fresh. Defaults to the server setting (one day).'),
+    async: z
+      .boolean()
+      .default(false)
+      .describe(
+        'Accept the request now (202) and render in the background; poll GET /v1/jobs/{id}.',
+      ),
+    webhook_url: z
+      .url({ protocol: /^https?$/ })
+      .regex(/^https?:\/\//i)
+      .max(2048)
+      .optional()
+      .describe('Called with a signed POST when an async job finishes. Requires async=true.'),
+    storage: z
+      .uuid()
+      .optional()
+      .describe('ID of one of your storage targets (S3 or R2). The render is also copied there.'),
+    storage_path: z
+      .string()
+      .min(1)
+      .max(512)
+      // No lookahead: the same pattern runs in Go (RE2). `..` segments are excluded via `not`.
+      .regex(/^[\x21-\x2e\x30-\x7e][\x20-\x7e]*$/, 'must be a relative path')
+      .refine((v) => !/(^|\/)\.\.(\/|$)/.test(v), 'must not contain ..')
+      .meta({ not: { pattern: '(^|/)\\.\\.(/|$)' } })
+      .optional()
+      .describe('Object key inside the storage target. Defaults to screenshots/<cache key>.<ext>.'),
   })
   .strict();
 
@@ -154,6 +178,26 @@ export const CROSS_FIELD_RULES: ReadonlyArray<{
     check: (o) => !(o.selector !== undefined && o.format === 'pdf'),
     jsonSchema: {
       not: { required: ['selector', 'format'], properties: { format: { const: 'pdf' } } },
+    },
+  },
+  {
+    message: 'webhook_url requires async=true.',
+    path: 'webhook_url',
+    check: (o) => o.webhook_url === undefined || o.async === true,
+    jsonSchema: {
+      // "webhook_url present implies async=true", written without if/then
+      anyOf: [
+        { not: { required: ['webhook_url'] } },
+        { required: ['async'], properties: { async: { const: true } } },
+      ],
+    },
+  },
+  {
+    message: 'storage_path requires storage.',
+    path: 'storage_path',
+    check: (o) => o.storage_path === undefined || o.storage !== undefined,
+    jsonSchema: {
+      anyOf: [{ not: { required: ['storage_path'] } }, { required: ['storage'] }],
     },
   },
 ];

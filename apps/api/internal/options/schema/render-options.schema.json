@@ -19,15 +19,6 @@
       "minLength": 1,
       "maxLength": 2097152
     },
-    "engine": {
-      "default": "chromium",
-      "description": "Render engine.",
-      "type": "string",
-      "enum": [
-        "chromium",
-        "obscura"
-      ]
-    },
     "format": {
       "default": "png",
       "type": "string",
@@ -241,6 +232,33 @@
       "type": "integer",
       "minimum": 60,
       "maximum": 2592000
+    },
+    "async": {
+      "default": false,
+      "description": "Accept the request now (202) and render in the background; poll GET /v1/jobs/{id}.",
+      "type": "boolean"
+    },
+    "webhook_url": {
+      "description": "Called with a signed POST when an async job finishes. Requires async=true.",
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^https?:\\/\\/"
+    },
+    "storage": {
+      "description": "ID of one of your storage targets (S3 or R2). The render is also copied there.",
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+    },
+    "storage_path": {
+      "description": "Object key inside the storage target. Defaults to screenshots/<cache key>.<ext>.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^[\\x21-\\x2e\\x30-\\x7e][\\x20-\\x7e]*$",
+      "not": {
+        "pattern": "(^|/)\\.\\.(/|$)"
+      }
     }
   },
   "additionalProperties": false,
@@ -280,6 +298,47 @@
       },
       "x-message": "selector cannot be combined with format=pdf.",
       "x-field": "selector"
+    },
+    {
+      "anyOf": [
+        {
+          "not": {
+            "required": [
+              "webhook_url"
+            ]
+          }
+        },
+        {
+          "required": [
+            "async"
+          ],
+          "properties": {
+            "async": {
+              "const": true
+            }
+          }
+        }
+      ],
+      "x-message": "webhook_url requires async=true.",
+      "x-field": "webhook_url"
+    },
+    {
+      "anyOf": [
+        {
+          "not": {
+            "required": [
+              "storage_path"
+            ]
+          }
+        },
+        {
+          "required": [
+            "storage"
+          ]
+        }
+      ],
+      "x-message": "storage_path requires storage.",
+      "x-field": "storage_path"
     }
   ]
 }

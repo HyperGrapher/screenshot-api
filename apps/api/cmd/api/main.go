@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/telemetry"
 	"log/slog"
 	"net/http"
 	"os"
@@ -13,19 +14,25 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/async"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/auth"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/config"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/db"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/jobs"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/limits"
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/netguard"
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/reqlog"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/server"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/storage"
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/userstore"
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/webhook"
 )
 
 func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	logger := slog.New(telemetry.LogHandler{Handler: slog.NewJSONHandler(os.Stdout, nil)})
 	slog.SetDefault(logger)
 	if err := run(logger); err != nil {
 		logger.Error("fatal", "err", err)
@@ -34,6 +41,9 @@ func main() {
 }
 
 func run(logger *slog.Logger) error {
+	if f := config.LoadDotEnv(); f != "" {
+		logger.Info("loaded env file", "path", f)
+	}
 	cfg, err := config.FromEnv()
 	if err != nil {
 		return err
@@ -41,12 +51,47 @@ func run(logger *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
+	shutdownTelemetry, err := telemetry.Setup(ctx, "screenshot-api")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		fctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := shutdownTelemetry(fctx); err != nil {
+			logger.Warn("telemetry flush", "err", err)
+		}
+	}()
+
+	poolCfg, err := pgxpool.ParseConfig(cfg.DatabaseURL)
+	if err != nil {
+		return errors.New("DATABASE_URL is not a valid connection string")
+	}
+	// Unnamed prepared statements keep this safe behind Neon's pooler (PgBouncer, transaction mode).
+	poolCfg.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
+	poolCfg.MaxConns = 4
+	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {
 		return err
 	}
 	defer pool.Close()
 	queries := db.New(pool)
+	// assemble builds the cached key view: decrypted secret plus the user's plan.
+	assemble := func(ctx context.Context, id, userID, secretEnc string) (auth.Key, error) {
+		plan, err := queries.GetUserPlan(ctx, userID)
+		if err != nil {
+			return auth.Key{}, err
+		}
+		secret, err := auth.Decrypt(secretEnc, cfg.EncryptionKey)
+		if err != nil {
+			return auth.Key{}, err
+		}
+		return auth.Key{ID: id, UserID: userID, SecretEnc: secretEnc, Secret: secret,
+			Plan: auth.Plan{
+				RatePerMinute: int(plan.RatePerMinute), MonthlyQuota: int(plan.MonthlyQuota), MaxConcurrency: int(plan.MaxConcurrency),
+				PeriodStart: plan.PeriodStart.Time, PeriodEnd: plan.PeriodEnd.Time,
+			}}, nil
+	}
 	keys := auth.NewKeyCache(func(ctx context.Context, accessKey string) (auth.Key, error) {
 		row, err := queries.GetAPIKeyByAccessKey(ctx, accessKey)
 		if errors.Is(err, pgx.ErrNoRows) || (err == nil && row.RevokedAt.Valid) {
@@ -55,20 +100,26 @@ func run(logger *slog.Logger) error {
 		if err != nil {
 			return auth.Key{}, err
 		}
-		plan, err := queries.GetUserPlan(ctx, row.UserID)
-		if err != nil {
-			return auth.Key{}, err
-		}
-		secret, err := auth.Decrypt(row.SecretKeyEnc, cfg.EncryptionKey)
-		if err != nil {
-			return auth.Key{}, err
-		}
-		return auth.Key{ID: row.ID.String(), UserID: row.UserID, SecretEnc: row.SecretKeyEnc, Secret: secret,
-			Plan: auth.Plan{
-				RatePerMinute: int(plan.RatePerMinute), MonthlyQuota: int(plan.MonthlyQuota), MaxConcurrency: int(plan.MaxConcurrency),
-				PeriodStart: plan.PeriodStart.Time, PeriodEnd: plan.PeriodEnd.Time,
-			}}, nil
+		return assemble(ctx, row.ID.String(), row.UserID, row.SecretKeyEnc)
 	}, cfg.KeyCacheTTL)
+	keyByID := func(ctx context.Context, id string) (auth.Key, error) {
+		var u pgtype.UUID
+		if err := u.Scan(id); err != nil || !u.Valid {
+			return auth.Key{}, auth.ErrNotFound
+		}
+		row, err := queries.GetAPIKeyByID(ctx, u)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return auth.Key{}, auth.ErrNotFound
+		}
+		if err != nil {
+			return auth.Key{}, err
+		}
+		return assemble(ctx, row.ID.String(), row.UserID, row.SecretKeyEnc)
+	}
+
+	reqs := reqlog.New(reqlog.PGSink{Q: queries}, 200)
+	reqsDone := make(chan struct{})
+	go func() { reqs.Run(ctx, cfg.UsageFlushInterval); close(reqsDone) }()
 
 	lim := limits.New(limits.PGStore{Q: queries})
 	flushed := make(chan struct{})
@@ -93,19 +144,48 @@ func run(logger *slog.Logger) error {
 	}
 	defer queue.Close()
 
-	srv := &http.Server{
-		Addr: ":" + cfg.Port,
-		Handler: server.New(server.Deps{
-			Keys: keys, Store: store, Jobs: queue, Limits: lim,
-			Ready: func() bool {
-				pctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-				defer cancel()
-				return queue.Ready() && pool.Ping(pctx) == nil
-			},
-			CacheTTL: cfg.CacheTTL, PresignTTL: cfg.PresignTTL,
-		}),
-		ReadHeaderTimeout: 10 * time.Second,
+	hooks := webhook.New(webhook.PGLog{Q: queries}, cfg.OutboundAllowPrivate)
+	hooks.Presign = func(ctx context.Context, key string) (string, time.Time, error) {
+		u, err := store.Presign(ctx, key, cfg.PresignTTL)
+		return u, time.Now().Add(cfg.PresignTTL), err
 	}
+	hooks.Resolve = func(ctx context.Context, jobID string) (async.Job, string, error) {
+		var u pgtype.UUID
+		if err := u.Scan(jobID); err != nil {
+			return async.Job{}, "", err
+		}
+		row, err := queries.GetJobByID(ctx, u)
+		if err != nil {
+			return async.Job{}, "", err
+		}
+		job, err := async.JobFromRow(row.ID, row.UserID, row.ApiKeyID, row.Status, row.Options, row.ResultKey, row.ErrorCode, row.WebhookUrl, row.CreatedAt, row.FinishedAt)
+		if err != nil {
+			return async.Job{}, "", err
+		}
+		key, err := keyByID(ctx, job.APIKeyID)
+		return job, key.Secret, err
+	}
+	var checkHook func(context.Context, string) error
+	if !cfg.OutboundAllowPrivate {
+		checkHook = func(ctx context.Context, raw string) error { return netguard.CheckURL(ctx, raw, nil) }
+	}
+	api := server.NewAPI(server.Deps{
+		Requests: reqs, Webhooks: hooks, CheckWebhookURL: checkHook,
+		Targets:  userstore.PGTargets{Q: queries, EncryptionKey: cfg.EncryptionKey},
+		Uploader: userstore.MinioUploader{AllowPrivate: cfg.OutboundAllowPrivate},
+		Keys:     keys, Store: store, Jobs: queue, Limits: lim,
+		Async: async.PGStore{Q: queries}, KeyByID: keyByID,
+		Ready: func() bool {
+			pctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			return queue.Ready() && pool.Ping(pctx) == nil
+		},
+		CacheTTL: cfg.CacheTTL, PresignTTL: cfg.PresignTTL,
+	})
+	api.Resume(ctx) // restart jobs that were queued or running when the API last stopped
+	hooks.Resume(ctx)
+
+	srv := &http.Server{Addr: ":" + cfg.Port, Handler: api, ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		logger.Info("api listening", "addr", srv.Addr)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -118,6 +198,15 @@ func run(logger *slog.Logger) error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	err = srv.Shutdown(shutdownCtx)
+	// Give running async jobs a moment to store their outcome; anything left is resumed on next start.
+	waited := make(chan struct{})
+	go func() { api.Wait(); close(waited) }()
+	select {
+	case <-waited:
+	case <-shutdownCtx.Done():
+	}
+	hooks.Drain()
 	<-flushed // final usage flush
+	<-reqsDone
 	return err
 }

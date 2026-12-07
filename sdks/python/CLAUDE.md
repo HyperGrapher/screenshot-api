@@ -1,6 +1,6 @@
 # sdks/python
 
-Python SDK (PRD: "SDKs and MCP server"). Packaged with uv. Implemented in Phase 6.
+Python SDK (PRD: "SDKs and MCP server"). Packaged with uv. Implemented (Phase 6). Regenerate models after schema changes: `uv run python scripts/generate_models.py` (a test fails when `models.py` is stale).
 
 - Setup: `uv sync`. Test: `uv run pytest`. Lint/format: `uv run ruff check .` and `uv run ruff format --check .`.
 - Surface: `take`, `take_json`, `generate_signed_url`, `take_async`, `get_job`, `verify_webhook`; sync and async `httpx` clients.

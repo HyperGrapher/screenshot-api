@@ -31,6 +31,8 @@ type Config struct {
 	KeyCacheTTL time.Duration
 	// UsageFlushInterval is how often batched usage counters are written to Postgres.
 	UsageFlushInterval time.Duration
+	// OutboundAllowPrivate lets webhooks and user storage targets reach private addresses. Local development only.
+	OutboundAllowPrivate bool
 }
 
 // FromEnv loads and validates the configuration.
@@ -55,6 +57,9 @@ func FromEnv() (Config, error) {
 	var err error
 	if c.R2UseSSL, err = strconv.ParseBool(get("R2_USE_SSL", "false")); err != nil {
 		return c, errors.New("R2_USE_SSL must be a boolean")
+	}
+	if c.OutboundAllowPrivate, err = strconv.ParseBool(get("OUTBOUND_ALLOW_PRIVATE", "false")); err != nil {
+		return c, errors.New("OUTBOUND_ALLOW_PRIVATE must be a boolean")
 	}
 	switch {
 	case c.DatabaseURL == "":

@@ -136,7 +136,6 @@ export const requests = pgTable(
     /** url | html | markdown */
     source: text('source').notNull(),
     targetHost: text('target_host'),
-    engine: text('engine').notNull(),
     format: text('format').notNull(),
     status: integer('status').notNull(),
     errorCode: text('error_code'),
@@ -155,6 +154,8 @@ export const jobs = pgTable(
     userId: text('user_id')
       .notNull()
       .references(() => user.id, { onDelete: 'cascade' }),
+    /** Key that created the job; its secret signs the webhook. */
+    apiKeyId: uuid('api_key_id').references(() => apiKeys.id, { onDelete: 'set null' }),
     status: text('status').notNull().default('queued'),
     options: jsonb('options').notNull(),
     resultKey: text('result_key'),

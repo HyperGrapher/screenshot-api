@@ -8,6 +8,20 @@
       "when": 1796611457588,
       "tag": "0000_chubby_mother_askani",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1796663330193,
+      "tag": "0001_deep_psylocke",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796674226079,
+      "tag": "0002_mysterious_frightful_four",
+      "breakpoints": true
     }
   ]
 }

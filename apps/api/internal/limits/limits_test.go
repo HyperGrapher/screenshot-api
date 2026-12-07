@@ -17,7 +17,9 @@ type fakeStore struct {
 	failAdd bool
 }
 
-func (f *fakeStore) Load(context.Context, string, time.Time) (int, error) { return f.base, nil }
+func (f *fakeStore) Load(context.Context, string, time.Time) (Usage, error) {
+	return Usage{Renders: f.base, CacheHits: 5, Failures: 2}, nil
+}
 func (f *fakeStore) Add(_ context.Context, u Usage) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -125,5 +127,24 @@ func TestFlushBatchesAndRetries(t *testing.T) {
 	}
 	if u := st.added[0]; u.Renders != 3 || u.CacheHits != 1 || u.Failures != 1 || u.UserID != "u" {
 		t.Fatalf("got %+v", u)
+	}
+}
+
+func TestSnapshotAddsUnflushedUsageToThePersistedBase(t *testing.T) {
+	st := &fakeStore{base: 8}
+	l := New(st)
+	ctx := context.Background()
+	p := auth.Plan{MonthlyQuota: 100, PeriodStart: period}
+	l.Record(ctx, "u", p, Render)
+	l.Record(ctx, "u", p, CacheHit)
+	l.Record(ctx, "u", p, CacheHit)
+	l.Record(ctx, "u", p, Failure)
+	got, err := l.Snapshot(ctx, "u", p)
+	if err != nil || got.Renders != 9 || got.CacheHits != 7 || got.Failures != 3 {
+		t.Fatalf("got %+v err %v", got, err)
+	}
+	l.Flush(ctx) // flushing must not change the totals
+	if again, _ := l.Snapshot(ctx, "u", p); again.Renders != 9 || again.CacheHits != 7 || again.Failures != 3 {
+		t.Fatalf("after flush %+v", again)
 	}
 }

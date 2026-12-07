@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/telemetry"
 	"io"
 	"net/http"
 	"strings"
@@ -31,6 +32,7 @@ func (r *HTTPRenderer) Render(ctx context.Context, job Job) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	telemetry.Inject(ctx, req.Header)
 	req.Header.Set("Authorization", "Bearer "+r.Token)
 	req.Header.Set("Content-Type", "application/json")
 	client := r.Client

@@ -8,15 +8,22 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "vitest run --passWithNoTests"
+    "test": "vitest run --passWithNoTests",
+    "start": "tsx --env-file-if-exists=../../.env src/bin.ts"
   },
   "dependencies": {
-    "@repo/sdk-node": "workspace:*"
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@repo/sdk-node": "workspace:*",
+    "zod": "catalog:"
   },
   "devDependencies": {
     "@repo/config": "workspace:*",
     "@types/node": "catalog:",
+    "tsx": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"
+  },
+  "bin": {
+    "screenshot-mcp": "./src/bin.ts"
   }
 }

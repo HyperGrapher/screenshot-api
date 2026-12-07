@@ -7,6 +7,7 @@ import { capture } from '../capture';
 import { contextOptions } from '../capture/context-options';
 import type { RenderEngine } from '../engine';
 import { RenderError } from '../errors';
+import { createFetcher } from '../pinned-fetch';
 
 export interface ChromiumOptions {
   readonly executablePath: string;
@@ -65,7 +66,6 @@ export function createChromiumEngine(opts: ChromiumOptions): RenderEngine {
   };
 
   return {
-    name: 'chromium',
     async start() {
       await launch();
       if (opts.blocking !== false) {
@@ -86,6 +86,10 @@ export function createChromiumEngine(opts: ChromiumOptions): RenderEngine {
             catch: (cause) => new RenderError('internal_error', 'browser unavailable', { cause }),
           });
           const o = job.options;
+          const fetcher = yield* Effect.acquireRelease(
+            Effect.sync(() => createFetcher(guard)),
+            (f) => Effect.promise(() => f.close()),
+          );
           const context = yield* newContext(b, contextOptions(o)).pipe(
             Effect.mapError((e) => new RenderError('internal_error', e.message, { cause: e })),
           );
@@ -93,6 +97,7 @@ export function createChromiumEngine(opts: ChromiumOptions): RenderEngine {
             try: async () =>
               capture(context, job, {
                 guard,
+                fetcher,
                 blocker: await blockerFor(o),
                 log,
                 selectorWaitMs: opts.selectorWaitMs,

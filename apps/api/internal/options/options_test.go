@@ -32,7 +32,7 @@ func TestDefaultsAndCoercion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if o.String("engine") != "chromium" || o.String("format") != "png" || o.Float("viewport_height") != 800 {
+	if o.String("format") != "png" || o.Float("viewport_height") != 800 {
 		t.Fatalf("defaults missing: %v", o)
 	}
 	if !o.Bool("full_page") || o.Float("viewport_width") != 800 || !o.Bool("block_ads") {
@@ -215,7 +215,6 @@ func TestCacheKey(t *testing.T) {
 		"url=https://example.com&full_page=true",
 		"url=https://example.com&viewport_width=1281",
 		"url=https://example.org",
-		"url=https://example.com&engine=obscura",
 		"url=https://example.com&format=jpeg",
 	}
 	seen := map[string]string{base: "base"}
@@ -225,5 +224,41 @@ func TestCacheKey(t *testing.T) {
 			t.Errorf("%q collides with %q", s, prev)
 		}
 		seen[k] = s
+	}
+}
+
+func TestWebhookRequiresAsync(t *testing.T) {
+	ok := map[string]any{"url": "https://example.com", "async": true, "webhook_url": "https://hooks.example/x"}
+	if _, err := FromJSON(ok); err != nil {
+		t.Fatalf("valid async+webhook rejected: %v", err)
+	}
+	for name, in := range map[string]map[string]any{
+		"missing async": {"url": "https://example.com", "webhook_url": "https://hooks.example/x"},
+		"async false":   {"url": "https://example.com", "async": false, "webhook_url": "https://hooks.example/x"},
+		"bad scheme":    {"url": "https://example.com", "async": true, "webhook_url": "ftp://hooks.example/x"},
+	} {
+		_, err := FromJSON(in)
+		var ve *ValidationError
+		if !errors.As(err, &ve) {
+			t.Fatalf("%s: want validation error, got %v", name, err)
+		}
+	}
+	_, err := FromJSON(map[string]any{"url": "https://example.com", "webhook_url": "https://hooks.example/x"})
+	var ve *ValidationError
+	if errors.As(err, &ve) && (len(ve.Details) != 1 || ve.Details[0].Message != "webhook_url requires async=true.") {
+		t.Fatalf("want the readable message, got %+v", ve.Details)
+	}
+}
+
+func TestStoragePathRules(t *testing.T) {
+	id := "3f1c0f0e-8d2b-4a52-9c57-0b7f6c7d9a11"
+	for path, ok := range map[string]bool{"shots/home.png": true, "a b/c.png": true, "/abs.png": false, "../up.png": false, "a/../b.png": false, "a/..": false, "..hidden/x.png": true} {
+		_, err := FromJSON(map[string]any{"url": "https://example.com", "storage": id, "storage_path": path})
+		if (err == nil) != ok {
+			t.Errorf("%q: err=%v, want ok=%v", path, err, ok)
+		}
+	}
+	if _, err := FromJSON(map[string]any{"url": "https://example.com", "storage_path": "x.png"}); err == nil {
+		t.Error("storage_path without storage must be rejected")
 	}
 }

@@ -5,7 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/telemetry"
+	"go.opentelemetry.io/otel/trace"
 	"log/slog"
+	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
@@ -146,7 +150,12 @@ func (q *Queue) Submit(ctx context.Context, job Job) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	if _, err := q.js.Publish(ctx, subject, data, jetstream.WithMsgID(job.ID)); err != nil {
+	// The trace context rides in the message headers so the dispatcher's spans join this trace.
+	msg := &nats.Msg{Subject: subject, Data: data, Header: nats.Header{}}
+	telemetry.Inject(ctx, http.Header(msg.Header))
+	msg.Header.Set("Nats-Msg-Id", job.ID)
+	msg.Header.Set("Enqueued-At", strconv.FormatInt(time.Now().UnixNano(), 10))
+	if _, err := q.js.PublishMsg(ctx, msg); err != nil {
 		return Result{}, fmt.Errorf("publish job: %w", err)
 	}
 	select {
@@ -164,10 +173,22 @@ func (q *Queue) process(msg jetstream.Msg) {
 		_ = msg.Term()
 		return
 	}
-	ctx, cancel := context.WithDeadline(context.Background(), job.Deadline)
+	ctx, cancel := context.WithDeadline(telemetry.Extract(context.Background(), http.Header(msg.Headers())), job.Deadline)
 	defer cancel()
 
-	res, err := q.dispatch(ctx, job)
+	// queue.wait: from publish until this dispatcher picked the job up.
+	waitOpts := []trace.SpanStartOption{}
+	if ns, err := strconv.ParseInt(msg.Headers().Get("Enqueued-At"), 10, 64); err == nil {
+		enq := time.Unix(0, ns)
+		waitOpts = append(waitOpts, trace.WithTimestamp(enq))
+		telemetry.RecordQueueWait(ctx, time.Since(enq))
+	}
+	_, wait := telemetry.Tracer().Start(ctx, "queue.wait", waitOpts...)
+	wait.End()
+	dctx, dispatchSpan := telemetry.Start(ctx, "worker.dispatch")
+	res, err := q.dispatch(dctx, job)
+	telemetry.Fail(dispatchSpan, err)
+	dispatchSpan.End()
 	if err != nil {
 		var re *RenderError
 		if !errors.As(err, &re) {

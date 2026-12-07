@@ -6,16 +6,36 @@ import { BlockList, isIP } from 'node:net';
  * link-local, multicast and reserved destinations, resolved through DNS. Every request the page
  * makes goes through `check`, including redirect hops.
  *
- * Still to come in Phase 3: pinning the resolved IP to the connection (DNS rebinding), the
- * redirect cap, and the shared `testdata/ssrf-cases.json` suite.
+ * DNS rebinding: `check` is an early, readable verdict, but the authority is `resolvePinned`, which
+ * the HTTP client calls at connect time (see pinned-fetch.ts). It resolves the name, refuses if ANY
+ * answer is internal and returns only vetted addresses, so the connection goes to an address that
+ * was checked, not to whatever a second lookup would say. ADR 0005.
  */
 export type Verdict =
   | { ok: true }
   /** `unresolved` is a plain navigation failure (typo, dead domain); `blocked` is a policy refusal. */
   | { ok: false; kind: 'blocked' | 'unresolved'; reason: string };
 
+export interface PinnedAddress {
+  readonly address: string;
+  readonly family: 4 | 6;
+}
+
+/** A policy refusal at connect time (the destination resolved to an internal address). */
+export class BlockedDestination extends Error {
+  constructor(readonly reason: string) {
+    super(reason);
+    this.name = 'BlockedDestination';
+  }
+}
+
 export interface NetworkGuard {
   check(url: string): Promise<Verdict>;
+  /**
+   * Resolve `host` and return the addresses a connection may use. Throws `BlockedDestination` when
+   * any answer is internal. Absent on test doubles; the HTTP client then uses the system resolver.
+   */
+  resolvePinned?(host: string): Promise<PinnedAddress[]>;
 }
 
 const blocked = new BlockList();
@@ -79,8 +99,21 @@ export type Resolver = (host: string) => Promise<string[]>;
 const defaultResolver: Resolver = async (host) =>
   (await lookup(host, { all: true, verbatim: true })).map((r) => r.address);
 
+const stripHost = (h: string) => h.replace(/^\[|\]$/g, '').replace(/\.$/, '');
+const isLocalName = (h: string) => h === 'localhost' || h.endsWith('.localhost');
+
 export function createGuard(resolve: Resolver = defaultResolver): NetworkGuard {
   return {
+    async resolvePinned(rawHost) {
+      const host = stripHost(rawHost);
+      if (isLocalName(host)) throw new BlockedDestination('destination is not a public address');
+      const addresses = isIP(host) ? [host] : await resolve(host);
+      if (addresses.length === 0) throw new Error('host did not resolve');
+      if (addresses.some(isBlockedAddress)) {
+        throw new BlockedDestination('destination is not a public address');
+      }
+      return addresses.map((address) => ({ address, family: isIP(address) === 6 ? 6 : 4 }));
+    },
     async check(rawUrl) {
       let url: URL;
       try {
