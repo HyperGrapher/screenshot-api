@@ -13,6 +13,7 @@ import (
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/auth"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/jobs"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/options"
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/signing"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/storage"
 )
 
@@ -30,13 +31,19 @@ type rendered struct {
 const maxBodyBytes = 6 << 20
 
 func (s *server) authenticate(w http.ResponseWriter, r *http.Request, reqID string, log *slog.Logger) (auth.Key, bool) {
-	// Signed URLs (signature/expires) arrive in Phase 3; today the access key is the credential.
+	q := r.URL.Query()
+	signed := q.Has("signature")
 	accessKey := r.Header.Get("X-Access-Key")
 	if accessKey == "" {
-		accessKey = r.URL.Query().Get("access_key")
+		accessKey = q.Get("access_key")
 	}
 	if accessKey == "" {
 		writeError(w, reqID, "missing_access_key", "Provide an access key via the X-Access-Key header or access_key parameter.", nil)
+		return auth.Key{}, false
+	}
+	// A signed URL must name its key inside the signed parameters.
+	if signed && q.Get("access_key") != accessKey {
+		writeError(w, reqID, "invalid_signature", "The signature does not match the request.", nil)
 		return auth.Key{}, false
 	}
 	key, err := s.Keys.Lookup(r.Context(), accessKey)
@@ -48,6 +55,19 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request, reqID stri
 		log.Error("key lookup", "err", err)
 		writeError(w, reqID, "internal_error", "Could not verify the access key.", nil)
 		return auth.Key{}, false
+	}
+	if signed {
+		if !signing.Verify(key.Secret, q) {
+			writeError(w, reqID, "invalid_signature", "The signature does not match the request.", nil)
+			return auth.Key{}, false
+		}
+		if e := q.Get("expires"); e != "" {
+			exp, err := strconv.ParseInt(e, 10, 64)
+			if err != nil || s.Now().Unix() > exp {
+				writeError(w, reqID, "signature_expired", "The signed URL has expired.", nil)
+				return auth.Key{}, false
+			}
+		}
 	}
 	return key, true
 }

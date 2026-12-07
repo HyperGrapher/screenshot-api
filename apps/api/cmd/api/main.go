@@ -54,7 +54,11 @@ func run(logger *slog.Logger) error {
 		if err != nil {
 			return auth.Key{}, err
 		}
-		return auth.Key{ID: row.ID.String(), UserID: row.UserID, SecretEnc: row.SecretKeyEnc}, nil
+		secret, err := auth.Decrypt(row.SecretKeyEnc, cfg.EncryptionKey)
+		if err != nil {
+			return auth.Key{}, err
+		}
+		return auth.Key{ID: row.ID.String(), UserID: row.UserID, SecretEnc: row.SecretKeyEnc, Secret: secret}, nil
 	}, cfg.KeyCacheTTL)
 
 	store, err := storage.New(storage.Config{

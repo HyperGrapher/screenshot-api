@@ -10,10 +10,12 @@ import (
 
 // Config is the API's runtime configuration.
 type Config struct {
-	Port          string
-	DatabaseURL   string
-	WorkerURL     string
-	WorkerToken   string
+	Port        string
+	DatabaseURL string
+	WorkerURL   string
+	WorkerToken string
+	// EncryptionKey is the base64 32-byte AES key that protects secret_key_enc.
+	EncryptionKey string
 	NATSStoreDir  string
 	R2Endpoint    string
 	R2AccessKeyID string
@@ -36,6 +38,7 @@ func FromEnv() (Config, error) {
 		DatabaseURL:   os.Getenv("DATABASE_URL"),
 		WorkerURL:     get("WORKER_URL", "http://localhost:8081"),
 		WorkerToken:   os.Getenv("WORKER_TOKEN"),
+		EncryptionKey: os.Getenv("ENCRYPTION_KEY"),
 		NATSStoreDir:  get("NATS_STORE_DIR", "./tmp/nats"),
 		R2Endpoint:    get("R2_ENDPOINT", "http://localhost:9000"),
 		R2AccessKeyID: os.Getenv("R2_ACCESS_KEY_ID"),
@@ -53,6 +56,8 @@ func FromEnv() (Config, error) {
 	switch {
 	case c.DatabaseURL == "":
 		return c, errors.New("DATABASE_URL is required")
+	case c.EncryptionKey == "":
+		return c, errors.New("ENCRYPTION_KEY is required")
 	case c.WorkerToken == "":
 		return c, errors.New("WORKER_TOKEN is required")
 	}

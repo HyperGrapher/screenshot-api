@@ -1,0 +1,165 @@
+{
+  "description": "HMAC-SHA256(secret_key, canonical_query), hex. Shared by the Go, Node and Python suites. Regenerate with testdata/gen-signing-vectors.mjs.",
+  "secret_key": "demo_secret_key",
+  "vectors": [
+    {
+      "name": "basic",
+      "params": [
+        [
+          "url",
+          "https://example.com"
+        ],
+        [
+          "access_key",
+          "demo_access_key"
+        ]
+      ],
+      "canonical": "access_key=demo_access_key&url=https%3A%2F%2Fexample.com",
+      "signature": "8e2ed6c69346daba574623a7e2bdf9b017e069cdeb50af9ce1f31e9394b4b7b2"
+    },
+    {
+      "name": "order independent",
+      "params": [
+        [
+          "access_key",
+          "demo_access_key"
+        ],
+        [
+          "url",
+          "https://example.com"
+        ]
+      ],
+      "canonical": "access_key=demo_access_key&url=https%3A%2F%2Fexample.com",
+      "signature": "8e2ed6c69346daba574623a7e2bdf9b017e069cdeb50af9ce1f31e9394b4b7b2"
+    },
+    {
+      "name": "with expires",
+      "params": [
+        [
+          "url",
+          "https://example.com"
+        ],
+        [
+          "access_key",
+          "demo_access_key"
+        ],
+        [
+          "expires",
+          "1893456000"
+        ]
+      ],
+      "canonical": "access_key=demo_access_key&expires=1893456000&url=https%3A%2F%2Fexample.com",
+      "signature": "0702b21a3927024d2ef35217e361b6e2b997783e7e886961a5a7f2837b57f4c1"
+    },
+    {
+      "name": "reserved characters",
+      "params": [
+        [
+          "url",
+          "https://example.com/a?b=c&d=e#f"
+        ],
+        [
+          "access_key",
+          "demo_access_key"
+        ]
+      ],
+      "canonical": "access_key=demo_access_key&url=https%3A%2F%2Fexample.com%2Fa%3Fb%3Dc%26d%3De%23f",
+      "signature": "d35702f21dcccc0c7a2931e9dcc6e2de43c3fc55e6da287fd35a01afdf4461a8"
+    },
+    {
+      "name": "unicode",
+      "params": [
+        [
+          "url",
+          "https://example.com/ü/日本"
+        ],
+        [
+          "access_key",
+          "demo_access_key"
+        ]
+      ],
+      "canonical": "access_key=demo_access_key&url=https%3A%2F%2Fexample.com%2F%C3%BC%2F%E6%97%A5%E6%9C%AC",
+      "signature": "fdb4ffa8e55f7f938ffa1e91e5c517d44bdd1931ab1bef5af8890d53d7280cc9"
+    },
+    {
+      "name": "spaces and RFC 3986 extras",
+      "params": [
+        [
+          "access_key",
+          "demo_access_key"
+        ],
+        [
+          "selector",
+          "div > p:not(.x)!*'"
+        ],
+        [
+          "url",
+          "https://example.com/a b+c"
+        ]
+      ],
+      "canonical": "access_key=demo_access_key&selector=div%20%3E%20p%3Anot%28.x%29%21%2A%27&url=https%3A%2F%2Fexample.com%2Fa%20b%2Bc",
+      "signature": "0928c77bae9c6a1206f5c249d452671e2ece75f25017734faf8971aa2a07a611"
+    },
+    {
+      "name": "repeated keys sorted by value",
+      "params": [
+        [
+          "hide_selectors",
+          ".b"
+        ],
+        [
+          "access_key",
+          "demo_access_key"
+        ],
+        [
+          "hide_selectors",
+          ".a"
+        ],
+        [
+          "url",
+          "https://example.com"
+        ]
+      ],
+      "canonical": "access_key=demo_access_key&hide_selectors=.a&hide_selectors=.b&url=https%3A%2F%2Fexample.com",
+      "signature": "4700f1bd6c308626d81c9421554e9f961b26ae520ce7b5ca5d62d23ed881688a"
+    },
+    {
+      "name": "signature param ignored",
+      "params": [
+        [
+          "url",
+          "https://example.com"
+        ],
+        [
+          "access_key",
+          "demo_access_key"
+        ],
+        [
+          "signature",
+          "deadbeef"
+        ]
+      ],
+      "canonical": "access_key=demo_access_key&url=https%3A%2F%2Fexample.com",
+      "signature": "8e2ed6c69346daba574623a7e2bdf9b017e069cdeb50af9ce1f31e9394b4b7b2"
+    },
+    {
+      "name": "empty value",
+      "params": [
+        [
+          "url",
+          "https://example.com"
+        ],
+        [
+          "access_key",
+          "demo_access_key"
+        ],
+        [
+          "styles",
+          ""
+        ]
+      ],
+      "canonical": "access_key=demo_access_key&styles=&url=https%3A%2F%2Fexample.com",
+      "signature": "5d443a7893fe444ac0d89de8efa153c842a7c1a1847a7c98c7f18cc741b8287d"
+    }
+  ]
+}

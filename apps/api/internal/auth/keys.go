@@ -15,6 +15,8 @@ type Key struct {
 	ID        string
 	UserID    string
 	SecretEnc string
+	// Secret is the decrypted secret key, kept in memory only; used to verify signed URLs.
+	Secret string
 }
 
 // ErrNotFound means the access key does not exist or has been revoked.

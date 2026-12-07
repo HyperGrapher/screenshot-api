@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/auth"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/jobs"
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/signing"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/storage"
 )
 
@@ -93,7 +96,7 @@ func setup(t *testing.T) (http.Handler, *memStore, *fakeJobs) {
 	store := newMem()
 	fj := &fakeJobs{store: store}
 	h := New(Deps{
-		Keys:  fakeKeys{"ak_demo": {ID: "k1", UserID: "u1"}},
+		Keys:  fakeKeys{"ak_demo": {ID: "k1", UserID: "u1", Secret: "sk_demo"}},
 		Store: store, Jobs: fj, CacheTTL: time.Hour, PresignTTL: 15 * time.Minute,
 	})
 	return h, store, fj
@@ -358,5 +361,55 @@ func TestPostAndGetShareCacheEntries(t *testing.T) {
 	rec := post(h, "/v1/take", `{"url":"https://example.com","selector":"#a"}`, "X-Access-Key", "ak_demo")
 	if rec.Header().Get("X-Cache") != "HIT" || fj.calls.Load() != 1 {
 		t.Fatalf("equivalent GET and POST must share one render: %v calls=%d", rec.Header(), fj.calls.Load())
+	}
+}
+
+func signedPath(secret string, params url.Values) string {
+	params.Set("signature", signing.Sign(secret, params))
+	return "/v1/take?" + params.Encode()
+}
+
+func TestSignedURLs(t *testing.T) {
+	h, _, fj := setup(t)
+	base := func() url.Values {
+		return url.Values{"url": {"https://example.com"}, "access_key": {"ak_demo"}}
+	}
+
+	if rec := get(h, signedPath("sk_demo", base())); rec.Code != 200 {
+		t.Fatalf("valid signature: %d %s", rec.Code, rec.Body)
+	}
+	if fj.calls.Load() != 1 {
+		t.Fatal("expected one render")
+	}
+
+	cases := map[string]struct {
+		path string
+		code string
+		want int
+	}{
+		"wrong secret":                 {signedPath("nope", base()), "invalid_signature", 403},
+		"tampered":                     {strings.Replace(signedPath("sk_demo", base()), "example.com", "evil.example", 1), "invalid_signature", 403},
+		"expired":                      {signedPath("sk_demo", func() url.Values { v := base(); v.Set("expires", "1"); return v }()), "signature_expired", 403},
+		"bad expires":                  {signedPath("sk_demo", func() url.Values { v := base(); v.Set("expires", "soon"); return v }()), "signature_expired", 403},
+		"signature without access_key": {"/v1/take?url=https%3A%2F%2Fexample.com&signature=ab", "missing_access_key", 401},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			rec := get(h, c.path)
+			if rec.Code != c.want || errCode(t, rec) != c.code {
+				t.Fatalf("got %d %s", rec.Code, rec.Body)
+			}
+		})
+	}
+
+	future := base()
+	future.Set("expires", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+	if rec := get(h, signedPath("sk_demo", future)); rec.Code != 200 {
+		t.Fatalf("unexpired: %d %s", rec.Code, rec.Body)
+	}
+	// A signature for one key must not unlock another key via the header.
+	rec := get(h, signedPath("sk_demo", base()), "X-Access-Key", "ak_other")
+	if rec.Code != 403 {
+		t.Fatalf("header/query key mismatch: %d", rec.Code)
 	}
 }
