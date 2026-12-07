@@ -9,10 +9,12 @@ FROM subscriptions s
 JOIN plans p ON p.id = s.plan_id
 WHERE s.user_id = $1;
 
--- name: GetUsageRenders :one
-SELECT COALESCE(
-  (SELECT renders FROM usage_counters WHERE user_id = $1 AND period_start = $2), 0
-)::int AS renders;
+-- name: GetUsage :one
+SELECT COALESCE(SUM(renders), 0)::int AS renders,
+       COALESCE(SUM(cache_hits), 0)::int AS cache_hits,
+       COALESCE(SUM(failures), 0)::int AS failures
+FROM usage_counters
+WHERE user_id = $1 AND period_start = $2;
 
 -- name: AddUsage :exec
 INSERT INTO usage_counters (user_id, period_start, renders, cache_hits, failures)
@@ -72,3 +74,7 @@ WHERE id = $1;
 SELECT id, user_id, kind, endpoint, bucket, region, credentials_enc
 FROM storage_targets
 WHERE id = $1 AND user_id = $2;
+
+-- name: InsertRequests :copyfrom
+INSERT INTO requests (user_id, api_key_id, created_at, source, target_host, engine, format, status, error_code, cache_hit, duration_ms, bytes, object_key)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13);

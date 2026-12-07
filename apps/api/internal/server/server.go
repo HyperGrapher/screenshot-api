@@ -19,6 +19,7 @@ import (
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/auth"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/jobs"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/limits"
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/reqlog"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/storage"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/userstore"
 )
@@ -50,6 +51,8 @@ type Deps struct {
 	Webhooks Notifier
 	// CheckWebhookURL vets webhook_url at request time (private destinations); nil skips it.
 	CheckWebhookURL func(ctx context.Context, rawURL string) error
+	// Requests batches request-log rows; nil disables request logging.
+	Requests *reqlog.Writer
 	// Targets and Uploader implement the `storage` option; nil makes it unavailable.
 	Targets  userstore.Targets
 	Uploader userstore.Uploader
@@ -94,8 +97,9 @@ func NewAPI(d Deps) *API {
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
 	})
-	mux.HandleFunc("GET /v1/take", s.takeGET)
-	mux.HandleFunc("POST /v1/take", s.takePOST)
+	mux.HandleFunc("GET /v1/take", s.logged(s.takeGET))
+	mux.HandleFunc("POST /v1/take", s.logged(s.takePOST))
+	mux.HandleFunc("GET /v1/usage", s.getUsage)
 	mux.HandleFunc("GET /v1/jobs/{id}", s.getJob)
 	return &API{s: s, Handler: mux}
 }
@@ -123,6 +127,9 @@ func writeErrorAfter(w http.ResponseWriter, requestID, code, message string, det
 		code = "internal_error"
 	}
 	w.Header().Set("X-Request-Id", requestID)
+	if rc, ok := w.(*recorder); ok {
+		rc.code = code
+	}
 	if apierr.RetryAfter(code) {
 		secs := int64((retry + time.Second - 1) / time.Second)
 		if secs < 1 {

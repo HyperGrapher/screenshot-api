@@ -21,6 +21,7 @@ import (
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/auth"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/jobs"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/limits"
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/reqlog"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/signing"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/storage"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/userstore"
@@ -855,5 +856,74 @@ func TestStorageWithAsyncJobs(t *testing.T) {
 	waitFor(t, "failed job", func() bool { j, _ := mj.Get(context.Background(), id, "u1"); return j.Status == async.Failed })
 	if j, _ := mj.Get(context.Background(), id, "u1"); j.ErrorCode != "storage_upload_failed" {
 		t.Fatalf("job %+v", j)
+	}
+}
+
+// ---- request log and usage ----
+
+type logSink struct {
+	mu   sync.Mutex
+	rows []reqlog.Entry
+}
+
+func (l *logSink) WriteBatch(_ context.Context, b []reqlog.Entry) error {
+	l.mu.Lock()
+	l.rows = append(l.rows, b...)
+	l.mu.Unlock()
+	return nil
+}
+
+func TestRequestLogRecordsAuthenticatedRequests(t *testing.T) {
+	api, _, fj, _ := asyncSetup(t)
+	sink := &logSink{}
+	w := reqlog.New(sink, 100)
+	_ = fj
+	d := api.s.Deps
+	d.Requests = w
+	h := NewAPI(d)
+
+	get(h, "/v1/take?url=https%3A%2F%2Fexample.com%2Fsecret-path%3Ftoken%3Dabc", "X-Access-Key", "ak_demo") // miss
+	get(h, "/v1/take?url=https%3A%2F%2Fexample.com%2Fsecret-path%3Ftoken%3Dabc", "X-Access-Key", "ak_demo") // hit
+	get(h, "/v1/take?url=ftp%3A%2F%2Fexample.com", "X-Access-Key", "ak_demo")                               // invalid
+	get(h, "/v1/take?url=https%3A%2F%2Fexample.com")                                                        // unauthenticated
+	w.Flush(context.Background())
+
+	if len(sink.rows) != 3 {
+		t.Fatalf("want 3 rows (the unauthenticated request has no owner), got %+v", sink.rows)
+	}
+	miss, hit, bad := sink.rows[0], sink.rows[1], sink.rows[2]
+	if miss.Status != 200 || miss.CacheHit || miss.Source != "url" || miss.TargetHost != "example.com" || miss.UserID != "u1" || miss.APIKeyID != "k1" || miss.Bytes == 0 || miss.ObjectKey == "" {
+		t.Fatalf("miss row %+v", miss)
+	}
+	if strings.Contains(miss.TargetHost, "secret") || strings.Contains(miss.ObjectKey, "secret") {
+		t.Fatal("the URL path and query must not be logged")
+	}
+	if !hit.CacheHit || hit.Status != 200 {
+		t.Fatalf("hit row %+v", hit)
+	}
+	if bad.Status != 400 || bad.ErrorCode != "invalid_options" || bad.Engine != "unknown" {
+		t.Fatalf("invalid row %+v", bad)
+	}
+}
+
+func TestUsageEndpoint(t *testing.T) {
+	now := time.Now()
+	h, _ := limitedSetup(t, auth.Plan{
+		RatePerMinute: 60, MonthlyQuota: 10, MaxConcurrency: 2, PeriodStart: now.Add(-time.Hour), PeriodEnd: now.Add(time.Hour),
+	})
+	get(h, "/v1/take?url=https%3A%2F%2Fa.example", "X-Access-Key", "ak_demo")
+	get(h, "/v1/take?url=https%3A%2F%2Fa.example", "X-Access-Key", "ak_demo") // cache hit
+	rec := get(h, "/v1/usage", "X-Access-Key", "ak_demo")
+	if rec.Code != 200 {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	b := jobBody(t, rec)
+	u, _ := b["usage"].(map[string]any)
+	l, _ := b["limits"].(map[string]any)
+	if u["renders"] != float64(1) || u["cache_hits"] != float64(1) || u["remaining"] != float64(9) || l["monthly_quota"] != float64(10) || l["max_concurrency"] != float64(2) {
+		t.Fatalf("body %v", b)
+	}
+	if rec := get(h, "/v1/usage"); rec.Code != 401 {
+		t.Fatalf("unauthenticated: %d", rec.Code)
 	}
 }

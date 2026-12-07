@@ -198,22 +198,30 @@ func (q *Queries) GetStorageTarget(ctx context.Context, arg GetStorageTargetPara
 	return i, err
 }
 
-const getUsageRenders = `-- name: GetUsageRenders :one
-SELECT COALESCE(
-  (SELECT renders FROM usage_counters WHERE user_id = $1 AND period_start = $2), 0
-)::int AS renders
+const getUsage = `-- name: GetUsage :one
+SELECT COALESCE(SUM(renders), 0)::int AS renders,
+       COALESCE(SUM(cache_hits), 0)::int AS cache_hits,
+       COALESCE(SUM(failures), 0)::int AS failures
+FROM usage_counters
+WHERE user_id = $1 AND period_start = $2
 `
 
-type GetUsageRendersParams struct {
+type GetUsageParams struct {
 	UserID      string
 	PeriodStart pgtype.Timestamptz
 }
 
-func (q *Queries) GetUsageRenders(ctx context.Context, arg GetUsageRendersParams) (int32, error) {
-	row := q.db.QueryRow(ctx, getUsageRenders, arg.UserID, arg.PeriodStart)
-	var renders int32
-	err := row.Scan(&renders)
-	return renders, err
+type GetUsageRow struct {
+	Renders   int32
+	CacheHits int32
+	Failures  int32
+}
+
+func (q *Queries) GetUsage(ctx context.Context, arg GetUsageParams) (GetUsageRow, error) {
+	row := q.db.QueryRow(ctx, getUsage, arg.UserID, arg.PeriodStart)
+	var i GetUsageRow
+	err := row.Scan(&i.Renders, &i.CacheHits, &i.Failures)
+	return i, err
 }
 
 const getUserPlan = `-- name: GetUserPlan :one
@@ -272,6 +280,22 @@ func (q *Queries) InsertJob(ctx context.Context, arg InsertJobParams) (InsertJob
 	var i InsertJobRow
 	err := row.Scan(&i.ID, &i.CreatedAt)
 	return i, err
+}
+
+type InsertRequestsParams struct {
+	UserID     string
+	ApiKeyID   pgtype.UUID
+	CreatedAt  pgtype.Timestamptz
+	Source     string
+	TargetHost pgtype.Text
+	Engine     string
+	Format     string
+	Status     int32
+	ErrorCode  pgtype.Text
+	CacheHit   bool
+	DurationMs pgtype.Int4
+	Bytes      pgtype.Int8
+	ObjectKey  pgtype.Text
 }
 
 const insertWebhookDelivery = `-- name: InsertWebhookDelivery :exec

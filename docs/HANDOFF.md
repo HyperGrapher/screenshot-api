@@ -194,4 +194,8 @@ Stray `go run` binaries survive `pkill -f cmd/api`: find them with `ps aux | gre
   `WEBHOOK_ALLOW_PRIVATE`). Unknown/foreign target -> 400 invalid_options; upload failure -> 502 `storage_upload_failed`.
   Verified against a real `storage_targets` row with a fake S3.
 
-Open in Phase 4: `requests` log batching, `/v1/usage`.
+- Request log: every authenticated `/v1/take` request becomes a `requests` row (host only, never the URL path/query),
+  batched with COPY every `USAGE_FLUSH_SECONDS` or 200 rows (`internal/reqlog`, drop-oldest at 10k if Postgres is down).
+- `GET /v1/usage`: period, plan limits, renders / cache_hits / failures / remaining.
+
+Phase 4 is complete (done-criteria: 20 concurrent identical requests = 1 render; failing webhook retried and logged).

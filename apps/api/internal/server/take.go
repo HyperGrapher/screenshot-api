@@ -106,6 +106,8 @@ func (s *server) take(w http.ResponseWriter, r *http.Request, parse func() (opti
 	if !ok {
 		return
 	}
+	entry := note(w)
+	entry.UserID, entry.APIKeyID = key.UserID, key.ID
 	if s.Limits != nil {
 		if ok, wait := s.Limits.Allow(key.UserID, key.Plan); !ok {
 			writeErrorAfter(w, reqID, "rate_limited", "Too many requests. Slow down and retry.", nil, wait)
@@ -133,6 +135,8 @@ func (s *server) take(w http.ResponseWriter, r *http.Request, parse func() (opti
 		writeError(w, reqID, "internal_error", "Could not validate options.", nil)
 		return
 	}
+	entry.Source, entry.TargetHost = sourceOf(opts)
+	entry.Engine, entry.Format = opts.String("engine"), opts.String("format")
 	cacheKey, err := opts.CacheKey()
 	if err != nil {
 		log.Error("cache key", "err", err)
@@ -191,6 +195,7 @@ func (s *server) take(w http.ResponseWriter, r *http.Request, parse func() (opti
 	} else {
 		s.record(r.Context(), key, limits.Render)
 	}
+	entry.CacheHit, entry.Bytes, entry.ObjectKey = out.cached, out.size, out.key
 	var copied *stored
 	if target != nil {
 		dst, err := s.copyToTarget(r.Context(), *target, opts, cacheKey, out)

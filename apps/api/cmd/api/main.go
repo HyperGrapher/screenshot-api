@@ -23,6 +23,7 @@ import (
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/jobs"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/limits"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/netguard"
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/reqlog"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/server"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/storage"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/userstore"
@@ -103,6 +104,10 @@ func run(logger *slog.Logger) error {
 		return assemble(ctx, row.ID.String(), row.UserID, row.SecretKeyEnc)
 	}
 
+	reqs := reqlog.New(reqlog.PGSink{Q: queries}, 200)
+	reqsDone := make(chan struct{})
+	go func() { reqs.Run(ctx, cfg.UsageFlushInterval); close(reqsDone) }()
+
 	lim := limits.New(limits.PGStore{Q: queries})
 	flushed := make(chan struct{})
 	go func() { lim.Run(ctx, cfg.UsageFlushInterval); close(flushed) }()
@@ -152,7 +157,7 @@ func run(logger *slog.Logger) error {
 		checkHook = func(ctx context.Context, raw string) error { return netguard.CheckURL(ctx, raw, nil) }
 	}
 	api := server.NewAPI(server.Deps{
-		Webhooks: hooks, CheckWebhookURL: checkHook,
+		Requests: reqs, Webhooks: hooks, CheckWebhookURL: checkHook,
 		Targets:  userstore.PGTargets{Q: queries, EncryptionKey: cfg.EncryptionKey},
 		Uploader: userstore.MinioUploader{AllowPrivate: cfg.OutboundAllowPrivate},
 		Keys:     keys, Store: store, Jobs: queue, Limits: lim,
@@ -189,5 +194,6 @@ func run(logger *slog.Logger) error {
 	}
 	hooks.Drain()
 	<-flushed // final usage flush
+	<-reqsDone
 	return err
 }
