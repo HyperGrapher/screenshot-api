@@ -11,7 +11,9 @@
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "typecheck": "turbo run typecheck",
-    "test": "turbo run test"
+    "test": "turbo run test",
+    "local": "node scripts/local.mjs",
+    "check:setup": "pnpm --filter @repo/worker check:setup"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",

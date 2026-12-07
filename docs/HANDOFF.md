@@ -157,3 +157,12 @@ Done:
 
 Open in Phase 3: IP pinning (ADR 0005), `requests` log batching (usage counters are batched, request rows are not yet),
 Node/Python signing vectors (Phase 6), Fly configs still deferred.
+
+## Local-first (replaces the Fly plan)
+
+Fly.io is dropped; hosting later (Oracle Cloud). The stack now runs on a Windows machine against Neon + R2:
+see `docs/LOCAL.md`. Changes: the Go API reads the nearest `.env` (`config.LoadDotEnv`, shell vars win), worker
+scripts use `--env-file-if-exists=../../.env`, `pnpm local` runs API + worker, `pnpm check:setup` verifies
+env/Chrome/R2, pgx uses unnamed prepared statements (safe behind Neon's pooler). Verified here against local
+Postgres + a fake S3 only; not yet against real Neon/R2 on Windows. `infra/Dockerfile.*` are untested; PRD/ADR
+mentions of Fly/Flycast are now historical.

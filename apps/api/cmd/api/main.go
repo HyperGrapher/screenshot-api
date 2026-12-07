@@ -34,6 +34,9 @@ func main() {
 }
 
 func run(logger *slog.Logger) error {
+	if f := config.LoadDotEnv(); f != "" {
+		logger.Info("loaded env file", "path", f)
+	}
 	cfg, err := config.FromEnv()
 	if err != nil {
 		return err
@@ -41,7 +44,14 @@ func run(logger *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
+	poolCfg, err := pgxpool.ParseConfig(cfg.DatabaseURL)
+	if err != nil {
+		return errors.New("DATABASE_URL is not a valid connection string")
+	}
+	// Unnamed prepared statements keep this safe behind Neon's pooler (PgBouncer, transaction mode).
+	poolCfg.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
+	poolCfg.MaxConns = 4
+	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {
 		return err
 	}
