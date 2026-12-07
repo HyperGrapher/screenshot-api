@@ -211,6 +211,9 @@ importers:
 
   packages/db:
     dependencies:
+      '@aws-sdk/client-s3':
+        specifier: 3.1185.0
+        version: 3.1185.0
       drizzle-orm:
         specifier: 0.45.4
         version: 0.45.4(@neondatabase/serverless@1.2.2)(@opentelemetry/api@1.10.0)(kysely@0.29.9)(postgres@3.4.10)

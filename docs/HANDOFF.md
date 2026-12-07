@@ -4,7 +4,7 @@ Last updated: 2026-12-07. Read this, then `CLAUDE.md` and the relevant `docs/PRD
 
 ## Where things stand
 
-Phases 0–6 are done (see the per-phase sections below; later sections are newer). Next up is Phase 7 (observability and polish).
+Phases 0–7 are done (see the per-phase sections below; later sections are newer). What remains is the deferred list under each phase and real-environment verification (Neon, R2, a live Grafana).
 
 | Item | State | Where |
 | --- | --- | --- |
@@ -221,3 +221,13 @@ Phase 4 is complete (done-criteria: 20 concurrent identical requests = 1 render;
   - Deviation from the PRD: HTTP runs as its own small Node process, not under `/mcp` on the Go API host (that would mean a second MCP implementation in Go). Revisit if a single public host matters.
 - Verified: stdio server driven by an MCP client against the real stack (Go API, worker, Chrome): tool list, a real JPEG back (ffd8ff), `169.254.169.254` refused. In-memory and HTTP transport tests in `packages/mcp/src/mcp.test.ts`.
 - Not done: npm/PyPI publishing (PRD says later), ESM+CJS build, Node SDK `takeAsync` polling helper, MCP on the Go API host.
+
+## Phase 7 progress (observability and polish)
+
+- [x] Traces: OTel in Go (`apps/api/internal/telemetry`) and Node (`apps/worker/src/telemetry.ts`). One trace covers `GET /v1/take` → `auth`, `validate`, `cache.lookup`, `render` → `queue.wait` → `worker.dispatch` → `worker.render` → `browser.setup`, `navigate`, `prepare`, `capture`, `upload` → `respond`. Context rides in NATS headers and `traceparent` to the worker. `X-Trace-Id` is returned; logs carry `trace_id`. Unit tests check parent/trace ids across the queue and the worker. See ADR 0006 (worker step spans are derived from measured durations, not live spans).
+- [x] Verified with the console exporter against the real stack: the worker's log line and spans carry the API's trace id. Sample waterfall: `docs/images/trace.png` (rendered by `scripts/trace-waterfall.mjs`, not a Grafana screenshot).
+- [x] Metrics (OTLP only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set) and `infra/grafana/dashboard.json`.
+- [x] Nightly reset: `pnpm --filter @repo/db reset` (DB rows of the demo user and extra keys; R2 objects under `renders/demo-user/`), scheduled by `.github/workflows/demo-reset.yml`. Repo secrets needed: `DATABASE_URL_UNPOOLED`, `DEMO_ACCESS_KEY`, `R2_ENDPOINT`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`. The DB half is tested against local Postgres; the object purge is not tested against a real bucket (the local fake S3 has no list call).
+- [x] README with architecture diagram and the trace image.
+- Not verified: OTLP export to a real backend (Grafana Cloud), the dashboard in a live Grafana, the workflow on GitHub, the R2 purge.
+- Open: sampling, a Grafana screenshot for the README, finer worker spans (blocking, encode), reset time/contents (PRD open question).
