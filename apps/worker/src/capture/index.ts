@@ -1,0 +1,231 @@
+import { fromPlaywrightDetails, type PlaywrightBlocker } from '@ghostery/adblocker-playwright';
+import { LIMITS, type RenderJob, type RenderOptions } from '@repo/schema';
+import type { BrowserContext, Page, Request, Route } from 'playwright-core';
+import type { RenderOutput } from '../engine';
+import { RenderError } from '../errors';
+import type { NetworkGuard, Verdict } from '../guard';
+import { renderMarkdown } from '../markdown';
+import { elementShot, MIME, pageShot, pdf } from './output';
+import { loadLazyContent, preparePage } from './page-control';
+
+export interface CaptureDeps {
+  readonly guard: NetworkGuard;
+  /** Ghostery blocker for this job, if any. */
+  readonly blocker: PlaywrightBlocker | undefined;
+  readonly log: (msg: string, extra?: Record<string, unknown>) => void;
+  readonly selectorWaitMs?: number;
+}
+
+const isTimeout = (e: unknown) => e instanceof Error && e.name === 'TimeoutError';
+
+function toCookies(o: RenderOptions) {
+  return (o.cookies ?? []).map((c) => {
+    if (!c.domain && !o.url) {
+      throw new RenderError(
+        'invalid_options',
+        'Cookies need a domain when rendering html or markdown.',
+      );
+    }
+    return {
+      name: c.name,
+      value: c.value,
+      // With neither domain nor path, scope the cookie to the page URL.
+      ...(c.domain ? { domain: c.domain, path: c.path ?? '/' } : { url: o.url as string }),
+      ...(c.secure !== undefined ? { secure: c.secure } : {}),
+      ...(c.http_only !== undefined ? { httpOnly: c.http_only } : {}),
+      ...(c.same_site ? { sameSite: c.same_site } : {}),
+      ...(c.expires ? { expires: c.expires } : {}),
+    };
+  });
+}
+
+interface CaptureState {
+  blocked?: string;
+  unresolved: boolean;
+  /** Set by the guard route when the main document answered with an allowed redirect. */
+  redirectTo?: string;
+}
+
+/**
+ * Chromium follows redirects without telling Playwright, so the guard route aborts a redirecting
+ * main-document request and records the (already checked) target; navigation continues from there.
+ */
+async function gotoFollowingRedirects(
+  page: Page,
+  startUrl: string,
+  timeout: number,
+  state: CaptureState,
+): Promise<void> {
+  let url = startUrl;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    state.redirectTo = undefined;
+    try {
+      await page.goto(url, { waitUntil: 'load', timeout });
+      return;
+    } catch (cause) {
+      if (!state.redirectTo || state.blocked) throw cause;
+      url = state.redirectTo;
+    }
+  }
+  state.unresolved = true;
+  throw new Error('too many redirects');
+}
+
+/** Load the input (url, html or markdown). Returns once the page has fired `load`. */
+async function load(
+  page: Page,
+  o: RenderOptions,
+  timeout: number,
+  state: CaptureState,
+): Promise<void> {
+  try {
+    if (o.url) await gotoFollowingRedirects(page, o.url, timeout, state);
+    else
+      await page.setContent(o.html ?? renderMarkdown(o.markdown ?? ''), {
+        waitUntil: 'load',
+        timeout,
+      });
+  } catch (cause) {
+    if (state.blocked)
+      throw new RenderError('blocked_destination', 'The destination is not allowed.');
+    if (state.unresolved) {
+      throw new RenderError('navigation_failed', 'The hostname could not be resolved.');
+    }
+    if (isTimeout(cause)) {
+      throw new RenderError('render_timeout', 'The page did not finish loading in time.');
+    }
+    throw new RenderError('navigation_failed', navigationMessage(cause), { cause });
+  }
+  if (state.blocked)
+    throw new RenderError('blocked_destination', 'The destination is not allowed.');
+}
+
+/** Navigation errors are summarised; Chromium's raw text can name internal hosts. */
+function navigationMessage(cause: unknown): string {
+  const text = cause instanceof Error ? cause.message : '';
+  if (/ERR_NAME_NOT_RESOLVED/.test(text)) return 'The hostname could not be resolved.';
+  if (/ERR_CONNECTION_REFUSED/.test(text)) return 'The connection was refused.';
+  if (/ERR_CERT/.test(text)) return 'The site presented an invalid certificate.';
+  return 'The page could not be loaded.';
+}
+
+/** PRD: every redirect hop is re-checked by the guard, and chains are capped. */
+const MAX_REDIRECTS = 10;
+
+export async function capture(
+  context: BrowserContext,
+  job: RenderJob,
+  deps: CaptureDeps,
+): Promise<RenderOutput> {
+  const o = job.options;
+  const deadline = Date.parse(job.deadline);
+  const remainingMs = () => Math.max(0, deadline - Date.now());
+  const timings: Record<string, number> = {};
+  const page = await context.newPage();
+  const state: CaptureState = { unresolved: false };
+
+  const abortRoute = (request: Request, verdict: Extract<Verdict, { ok: false }>, r: Route) => {
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+      if (verdict.kind === 'blocked') state.blocked = verdict.reason;
+      else state.unresolved = true;
+    }
+    return r.abort('blockedbyclient');
+  };
+
+  /**
+   * Chromium follows redirects internally and Playwright never routes the hops, so a public URL
+   * could 302 to 169.254.169.254 unseen. This handler owns every http(s) request: guard the URL,
+   * apply the ad blocker's verdict, fetch WITHOUT following redirects, guard each `Location`, and
+   * only then hand the browser a final response. The main document is the one exception: it is
+   * aborted at a redirect and `gotoFollowingRedirects` navigates to the checked target.
+   */
+  const enforce = async (route: Route) => {
+    const request = route.request();
+    const verdict = await deps.guard.check(request.url());
+    if (!verdict.ok) return abortRoute(request, verdict, route);
+    if (!/^https?:/i.test(request.url())) return route.fallback();
+
+    const isMainDocument = request.isNavigationRequest() && request.frame() === page.mainFrame();
+    if (deps.blocker && !isMainDocument) {
+      const { redirect, match } = deps.blocker.match(fromPlaywrightDetails(request));
+      if (redirect !== undefined) {
+        const base64 = redirect.contentType.endsWith(';base64');
+        return route.fulfill({
+          body: base64 ? Buffer.from(redirect.body, 'base64') : redirect.body,
+          contentType: base64 ? redirect.contentType.slice(0, -7) : redirect.contentType,
+        });
+      }
+      if (match === true) return route.abort('blockedbyclient');
+    }
+
+    let url = request.url();
+    try {
+      for (let hop = 0; ; hop++) {
+        const response = await route.fetch({
+          url,
+          maxRedirects: 0,
+          timeout: Math.max(1_000, remainingMs()),
+        });
+        const location = response.headers().location;
+        if (!(response.status() >= 300 && response.status() < 400 && location)) {
+          return route.fulfill({ response });
+        }
+        const target = new URL(location, url).toString();
+        const next = await deps.guard.check(target);
+        if (!next.ok) return abortRoute(request, next, route);
+        if (isMainDocument) {
+          state.redirectTo = target;
+          return route.abort('aborted');
+        }
+        if (hop >= MAX_REDIRECTS) return route.abort('failed');
+        url = target;
+      }
+    } catch {
+      return route.abort('failed');
+    }
+  };
+  // Order matters: Playwright runs the most recently registered route first, and Ghostery's
+  // handler ends the chain with continue(). The guard therefore goes on the page AFTER Ghostery so
+  // it sees every request first; the context-level guard covers popups until they are wired up.
+  // This applies to html/markdown input too: injected markup can fetch internal addresses.
+  await context.route('**/*', enforce);
+  context.on('page', (p) => void p.route('**/*', enforce));
+  if (deps.blocker) await deps.blocker.enableBlockingInPage(page);
+  await page.route('**/*', enforce);
+
+  if (o.cookies?.length) await context.addCookies(toCookies(o));
+
+  let t = performance.now();
+  await load(page, o, Math.max(1_000, remainingMs()), state);
+  timings.navigate_ms = Math.round(performance.now() - t);
+
+  t = performance.now();
+  try {
+    await preparePage(page, o, {
+      remainingMs,
+      log: deps.log,
+      selectorWaitMs: deps.selectorWaitMs,
+    });
+    if (o.full_page && !o.selector && o.format !== 'pdf') {
+      await loadLazyContent(page, LIMITS.maxFullPageHeight, remainingMs());
+    }
+    timings.prepare_ms = Math.round(performance.now() - t);
+
+    t = performance.now();
+    let bytes: Buffer;
+    if (o.format === 'pdf') bytes = await pdf(page, o);
+    else if (o.selector) bytes = await elementShot(context, page, o.selector, o);
+    else bytes = await pageShot(context, page, o);
+    timings.screenshot_ms = Math.round(performance.now() - t);
+
+    if (bytes.length > LIMITS.maxOutputBytes) {
+      throw new RenderError('internal_error', 'The render exceeds the 25 MB output limit.');
+    }
+    return { bytes, mime: MIME[o.format], timings };
+  } catch (cause) {
+    if (cause instanceof RenderError) throw cause;
+    if (isTimeout(cause))
+      throw new RenderError('render_timeout', 'The render ran out of time.', { cause });
+    throw cause;
+  }
+}

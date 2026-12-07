@@ -1,6 +1,6 @@
 # 0003. Render engines: Chromium vs Obscura (Spike B)
 
-Date: 2026-12-07 · Status: **proposed** (Chromium half done; Obscura half pending)
+Date: 2026-12-07 · Status: **accepted**
 
 ## Context
 
@@ -55,15 +55,57 @@ Findings:
 
 ## Results: Obscura
 
-**Pending.** The v0.2.8 Linux release archive (`obscura-x86_64-linux.tar.gz`, with `obscura` and `obscura-worker`) downloads, but running a downloaded third-party binary needs the owner's approval in the session, so it has not been executed yet. To finish: approve running it (or build with `cargo build --release -p obscura-cli --bins --features render`), set `OBSCURA_BIN`, run the harness, and add a second table plus the decision below.
+Obscura v0.2.8 (`obscura serve --port 9222`, release binary, no render-engine changes), same harness, same container, one context at a time. Playwright connects with `chromium.connectOverCDP`. Memory is the summed RSS of the harness's child processes; the Obscura server is a single process, so this is not like-for-like with Chromium's multi-process sum, but it is the footprint a Fly machine would see.
 
-Questions the Obscura run must answer:
+| # | Site | Nav (ms) | Shot (ms) | Peak RSS (MB) | Requests | Blocked |
+|---|---|---|---|---|---|---|
+| 00 | example.com | 1435 | 230 | 51 | 2 | 0 |
+| 01 | news.ycombinator.com | 2064 | 176 | 74 | 5 | 0 |
+| 02 | en.wikipedia.org | 2637 | 482 | 124 | 139 | 0 |
+| 03 | developer.mozilla.org | 3499 | 377 | 131 | 49 | 1 |
+| 04 | css-tricks.com | 5662 | 2585 | 169 | 124 | 6 |
+| 05 | gridbyexample.com | 3383 | 188 | 131 | 81 | 3 |
+| 06 | react.dev | 2382 | 1476 | 142 | 103 | 0 |
+| 07 | vercel.com | 4024 | 966 | 285 | 87 | 0 |
+| 08 | github.com/vercel/next.js | 3399 | 1108 | 287 | 47 | 0 |
+| 09 | stripe.com | 2702 | 7785 | 307 | 112 | 0 |
+| 10 | fonts.google.com | 2615 | 1781 | 296 | 37 | 0 |
+| 11 | www.apple.com | 5977 | 865 | 295 | 188 | 0 |
+| 12 | theguardian.com | 4015 | 1346 | 295 | 164 | 3 |
+| 13 | bbc.com/news | 3847 | 523 | 294 | 101 | 0 |
+| 14 | spiegel.de | 6044 | 6984 | 313 | 30 | 0 |
+| 15 | lemonde.fr | 5357 | 405 | 283 | 54 | 3 |
+| 16 | unsplash.com | 1468 | 1129 | 282 | 67 | 0 |
+| 17 | medium.com | 3625 | 216 | 301 | 65 | 3 |
+| 18 | cnn.com | 30882 | 6786 | 482 | 653 | 2 |
+| 19 | stackoverflow.com | 1740 | 51 | 402 | 6 | 0 |
 
-- Does `chromium.connectOverCDP` work, or is Puppeteer needed for this engine (PRD fallback)?
-- Do `newContext`, `page.route()` and `route.fallback()` work over its CDP? Does Ghostery's `enableBlockingInPage` (it uses `route()` plus injected cosmetic CSS) work?
-- Screenshot fidelity vs Chromium on the grid, font-heavy and SPA pages (compare the PNGs side by side).
-- Peak RSS vs Chromium on the same corpus.
+| | Chromium | Obscura |
+|---|---|---|
+| Nav median / p95 | 1.8 s / 4.0 s | 3.5 s / 30.9 s (CNN) |
+| Screenshot median / p95 | 69 ms / 612 ms | 966 ms / 7.8 s |
+| Peak RSS median / max | 1009 / 1305 MB | 287 / 482 MB |
+| Requests blocked (sum) | 55 | 21 |
 
-## Decision (provisional)
+Answers to the questions:
 
-Keep Chromium as the default engine. Obscura stays opt-in and unshipped until its half of this spike is complete.
+- **`connectOverCDP` works.** Puppeteer is not needed. The PRD fallback is unnecessary.
+- **`newContext`, `page.route()` and `route.fallback()` work.** The second `route()` handler saw every request (`routed` equals `requests` on all 20 sites), so an SSRF guard can chain with Ghostery as on Chromium. Contexts open and close cleanly across 20 runs.
+- **Ghostery works, but less than on Chromium.** `request-blocked` fired on 7 of 20 sites (21 total vs 55). Pages differ between engines (different JS paths, different request counts), so this is not a clean comparison, but vercel.com, bbc.com and github.com blocked 0 here vs 4, 13 and 3 on Chromium. Cosmetic filtering did not hide the ad unit on gridbyexample.com, which Chromium also showed no ad for.
+- **Fidelity is clearly worse.** Compared side by side on gridbyexample, react.dev, stripe.com and example.com:
+  - Web fonts are not applied (Open Sans, Inter and Stripe's face fall back to a system sans), so text widths and wrapping differ.
+  - Flex and grid details drift: Stripe's CTA buttons stretch to half-width, and the hero gradient text is solid yellow-green.
+  - Some CSS is missing (react.dev's secondary button border, the tiled hero background on gridbyexample).
+  - Non-Latin script on example.com renders as tofu boxes.
+- **Bot walls:** Obscura hit a Cloudflare challenge on stackoverflow.com, which Chromium passed, and was served a normal-looking page on Unsplash with 67 requests. Block pages are still counted as successes by the harness.
+- **Reliability:** cnn.com took 30.9 s with 653 requests (a nav timeout in effect), and some screenshots took 7 s (stripe, spiegel). The engine would need a hard per-job budget.
+- **Memory is the one clear win:** about 3.5x lower median RSS and far less per-render startup.
+
+## Decision
+
+Accepted: **Chromium stays the default engine.** Obscura stays an opt-in "lite" engine behind `RenderEngine`, marketed as fast and cheap for simple pages (static, docs, article text), not for pixel fidelity. Before it ships:
+
+- Document the limits (no reliable web fonts, layout drift, weaker blocking) next to the `engine` option in the docs.
+- Run it with `--workers`, `--worker-max-rss` and `--worker-max-age` so a bad page cannot grow or hang a process.
+- Re-run this spike on a newer release before the Phase 2 engine work; the project moves quickly.
+- Keep the SSRF guard in our own `route()` handler, and also leave Obscura's private-network block on (it is the default).

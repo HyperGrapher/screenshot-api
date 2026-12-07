@@ -1,0 +1,285 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "url": {
+      "description": "Page to capture (http or https).",
+      "type": "string",
+      "pattern": "^https?:\\/\\/"
+    },
+    "html": {
+      "description": "Inline HTML to render.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2097152
+    },
+    "markdown": {
+      "description": "Markdown to render as a styled page.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2097152
+    },
+    "engine": {
+      "default": "chromium",
+      "description": "Render engine.",
+      "type": "string",
+      "enum": [
+        "chromium",
+        "obscura"
+      ]
+    },
+    "format": {
+      "default": "png",
+      "type": "string",
+      "enum": [
+        "png",
+        "jpeg",
+        "webp",
+        "pdf"
+      ]
+    },
+    "image_quality": {
+      "default": 80,
+      "description": "jpeg/webp quality.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100
+    },
+    "pdf_paper_format": {
+      "default": "A4",
+      "type": "string",
+      "enum": [
+        "A3",
+        "A4",
+        "Letter",
+        "Legal"
+      ]
+    },
+    "pdf_landscape": {
+      "default": false,
+      "type": "boolean"
+    },
+    "viewport_width": {
+      "default": 1280,
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 3840
+    },
+    "viewport_height": {
+      "default": 800,
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2160
+    },
+    "device_scale_factor": {
+      "default": 1,
+      "type": "number",
+      "minimum": 1,
+      "maximum": 4
+    },
+    "full_page": {
+      "default": false,
+      "type": "boolean"
+    },
+    "selector": {
+      "description": "Capture only the first element matching this CSS selector.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500
+    },
+    "block_ads": {
+      "default": true,
+      "type": "boolean"
+    },
+    "block_cookie_banners": {
+      "default": false,
+      "type": "boolean"
+    },
+    "block_chats": {
+      "default": false,
+      "type": "boolean"
+    },
+    "hide_selectors": {
+      "description": "CSS selectors to hide before capture.",
+      "maxItems": 50,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 500
+      }
+    },
+    "dark_mode": {
+      "default": false,
+      "type": "boolean"
+    },
+    "reduced_motion": {
+      "default": false,
+      "type": "boolean"
+    },
+    "delay": {
+      "default": 0,
+      "description": "Extra seconds to wait after load.",
+      "type": "number",
+      "minimum": 0,
+      "maximum": 30
+    },
+    "wait_for_selector": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500
+    },
+    "click_selector": {
+      "description": "Click this element before capture.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500
+    },
+    "styles": {
+      "description": "CSS injected into the page.",
+      "type": "string",
+      "maxLength": 102400
+    },
+    "scripts": {
+      "description": "JavaScript run in the page before capture.",
+      "type": "string",
+      "maxLength": 102400
+    },
+    "user_agent": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "headers": {
+      "description": "Extra request headers. Sent to every origin the page contacts.",
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "maxLength": 100,
+        "pattern": "^[A-Za-z0-9-]+$"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "maxLength": 4096
+      }
+    },
+    "cookies": {
+      "maxItems": 50,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "value": {
+            "type": "string",
+            "maxLength": 4096
+          },
+          "domain": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "secure": {
+            "type": "boolean"
+          },
+          "http_only": {
+            "type": "boolean"
+          },
+          "same_site": {
+            "type": "string",
+            "enum": [
+              "Strict",
+              "Lax",
+              "None"
+            ]
+          },
+          "expires": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "name",
+          "value"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "timeout": {
+      "default": 30,
+      "description": "Whole-render budget in seconds.",
+      "type": "number",
+      "minimum": 1,
+      "maximum": 60
+    },
+    "response_type": {
+      "default": "binary",
+      "type": "string",
+      "enum": [
+        "binary",
+        "json",
+        "redirect"
+      ]
+    },
+    "cache": {
+      "default": true,
+      "description": "Serve a fresh cached render when one exists. false forces a new render.",
+      "type": "boolean"
+    },
+    "cache_ttl": {
+      "description": "Seconds a cached render stays fresh. Defaults to the server setting (one day).",
+      "type": "integer",
+      "minimum": 60,
+      "maximum": 2592000
+    }
+  },
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "oneOf": [
+        {
+          "required": [
+            "url"
+          ]
+        },
+        {
+          "required": [
+            "html"
+          ]
+        },
+        {
+          "required": [
+            "markdown"
+          ]
+        }
+      ],
+      "x-message": "Provide exactly one of url, html or markdown.",
+      "x-field": "url"
+    },
+    {
+      "not": {
+        "required": [
+          "selector",
+          "format"
+        ],
+        "properties": {
+          "format": {
+            "const": "pdf"
+          }
+        }
+      },
+      "x-message": "selector cannot be combined with format=pdf.",
+      "x-field": "selector"
+    }
+  ]
+}

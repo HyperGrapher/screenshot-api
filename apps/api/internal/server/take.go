@@ -1,0 +1,273 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/auth"
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/jobs"
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/limits"
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/options"
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/signing"
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/storage"
+)
+
+var extensions = map[string]string{"png": "png", "jpeg": "jpg", "webp": "webp", "pdf": "pdf"}
+
+type rendered struct {
+	key     string
+	cached  bool
+	size    int64
+	mime    string
+	timings map[string]float64
+}
+
+// maxBodyBytes bounds POST /v1/take: html/markdown up to 2 MiB plus injected CSS/JS and JSON overhead.
+const maxBodyBytes = 6 << 20
+
+func (s *server) authenticate(w http.ResponseWriter, r *http.Request, reqID string, log *slog.Logger) (auth.Key, bool) {
+	q := r.URL.Query()
+	signed := q.Has("signature")
+	accessKey := r.Header.Get("X-Access-Key")
+	if accessKey == "" {
+		accessKey = q.Get("access_key")
+	}
+	if accessKey == "" {
+		writeError(w, reqID, "missing_access_key", "Provide an access key via the X-Access-Key header or access_key parameter.", nil)
+		return auth.Key{}, false
+	}
+	// A signed URL must name its key inside the signed parameters.
+	if signed && q.Get("access_key") != accessKey {
+		writeError(w, reqID, "invalid_signature", "The signature does not match the request.", nil)
+		return auth.Key{}, false
+	}
+	key, err := s.Keys.Lookup(r.Context(), accessKey)
+	if errors.Is(err, auth.ErrNotFound) {
+		writeError(w, reqID, "invalid_access_key", "The access key is unknown or revoked.", nil)
+		return auth.Key{}, false
+	}
+	if err != nil {
+		log.Error("key lookup", "err", err)
+		writeError(w, reqID, "internal_error", "Could not verify the access key.", nil)
+		return auth.Key{}, false
+	}
+	if signed {
+		if !signing.Verify(key.Secret, q) {
+			writeError(w, reqID, "invalid_signature", "The signature does not match the request.", nil)
+			return auth.Key{}, false
+		}
+		if e := q.Get("expires"); e != "" {
+			exp, err := strconv.ParseInt(e, 10, 64)
+			if err != nil || s.Now().Unix() > exp {
+				writeError(w, reqID, "signature_expired", "The signed URL has expired.", nil)
+				return auth.Key{}, false
+			}
+		}
+	}
+	return key, true
+}
+
+// takeGET handles GET /v1/take: options come from the query string.
+func (s *server) takeGET(w http.ResponseWriter, r *http.Request) {
+	s.take(w, r, func() (options.Options, error) { return options.FromQuery(r.URL.Query()) })
+}
+
+// takePOST handles POST /v1/take: options come from a JSON body (html, markdown, headers, cookies, long CSS/JS).
+func (s *server) takePOST(w http.ResponseWriter, r *http.Request) {
+	s.take(w, r, func() (options.Options, error) {
+		var in map[string]any
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+		if err := dec.Decode(&in); err != nil {
+			var tooBig *http.MaxBytesError
+			if errors.As(err, &tooBig) {
+				return nil, &options.ValidationError{Details: []options.Detail{{Field: "", Message: "request body is too large"}}}
+			}
+			return nil, &options.ValidationError{Details: []options.Detail{{Field: "", Message: "body must be a JSON object"}}}
+		}
+		if in == nil {
+			return nil, &options.ValidationError{Details: []options.Detail{{Field: "", Message: "body must be a JSON object"}}}
+		}
+		return options.FromJSON(in)
+	})
+}
+
+// take authenticates, validates, checks the cache, renders (sharing identical in-flight renders) and responds.
+func (s *server) take(w http.ResponseWriter, r *http.Request, parse func() (options.Options, error)) {
+	reqID := newRequestID()
+	log := slog.With("request_id", reqID)
+
+	key, ok := s.authenticate(w, r, reqID, log)
+	if !ok {
+		return
+	}
+	if s.Limits != nil {
+		if ok, wait := s.Limits.Allow(key.UserID, key.Plan); !ok {
+			writeErrorAfter(w, reqID, "rate_limited", "Too many requests. Slow down and retry.", nil, wait)
+			return
+		}
+		left, err := s.Limits.QuotaLeft(r.Context(), key.UserID, key.Plan)
+		if err != nil {
+			log.Error("quota lookup; failing open", "err", err)
+			left = true
+		}
+		if !left {
+			writeErrorAfter(w, reqID, "quota_exceeded", "The monthly render quota is used up.", nil,
+				key.Plan.PeriodEnd.Sub(s.Now()))
+			return
+		}
+		release, ok := s.Limits.Acquire(key.UserID, key.Plan)
+		if !ok {
+			writeError(w, reqID, "rate_limited", "Too many concurrent renders for this plan.", nil)
+			return
+		}
+		defer release()
+	}
+	opts, err := parse()
+	var ve *options.ValidationError
+	if errors.As(err, &ve) {
+		writeError(w, reqID, "invalid_options", "One or more options are invalid.", ve.Details)
+		return
+	}
+	if err != nil {
+		log.Error("options", "err", err)
+		writeError(w, reqID, "internal_error", "Could not validate options.", nil)
+		return
+	}
+	cacheKey, err := opts.CacheKey()
+	if err != nil {
+		log.Error("cache key", "err", err)
+		writeError(w, reqID, "internal_error", "Could not compute the cache key.", nil)
+		return
+	}
+	objectKey := "renders/" + key.UserID + "/" + cacheKey + "." + extensions[opts.String("format")]
+	log = log.With("user_id", key.UserID, "engine", opts.String("engine"), "cache_key", cacheKey)
+
+	out, err := s.render(r.Context(), key, opts, cacheKey, objectKey)
+	if err != nil {
+		s.record(r.Context(), key, limits.Failure)
+		var re *jobs.RenderError
+		if errors.As(err, &re) {
+			log.Info("render failed", "code", re.Code)
+			writeError(w, reqID, re.Code, re.Message, nil)
+			return
+		}
+		log.Error("render", "err", err)
+		writeError(w, reqID, "internal_error", "The render failed.", nil)
+		return
+	}
+	if out.cached {
+		s.record(r.Context(), key, limits.CacheHit)
+	} else {
+		s.record(r.Context(), key, limits.Render)
+	}
+	log.Info("take", "cache_hit", out.cached, "bytes", out.size)
+	s.respond(w, r, reqID, opts.String("response_type"), out)
+}
+
+func (s *server) record(ctx context.Context, key auth.Key, k limits.Kind) {
+	if s.Limits != nil {
+		s.Limits.Record(context.WithoutCancel(ctx), key.UserID, key.Plan, k)
+	}
+}
+
+// render returns a fresh cached object or renders it, sharing one render among identical requests.
+func (s *server) render(ctx context.Context, key auth.Key, opts options.Options, cacheKey, objectKey string) (rendered, error) {
+	// cache=false skips the lookup but still stores the new render. cache_ttl is the age the caller
+	// accepts; without it the object's own ttl (set when it was rendered) applies.
+	ttl := s.CacheTTL
+	requested := opts.Float("cache_ttl")
+	if requested > 0 {
+		ttl = time.Duration(requested) * time.Second
+	}
+	if opts.Bool("cache") {
+		info, err := s.Store.Head(ctx, objectKey)
+		switch {
+		case err == nil && requested > 0 && s.Now().Before(info.CreatedAt.Add(ttl)),
+			err == nil && requested == 0 && info.Fresh(s.Now(), s.CacheTTL):
+			return rendered{key: objectKey, cached: true, size: info.Size, mime: info.ContentType}, nil
+		case err != nil && !errors.Is(err, storage.ErrNotFound):
+			return rendered{}, err
+		}
+	}
+
+	led := false
+	v, err, _ := s.flight.Do(objectKey, func() (any, error) {
+		led = true
+		timeout := time.Duration(opts.Float("timeout") * float64(time.Second))
+		// Detached from the first caller: if it disconnects, the others still need the render.
+		jctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout+5*time.Second)
+		defer cancel()
+		res, err := s.Jobs.Submit(jctx, jobs.Job{
+			ID:         newRequestID(),
+			UserID:     key.UserID,
+			CacheKey:   cacheKey,
+			ObjectKey:  objectKey,
+			Options:    opts,
+			TTLSeconds: int(ttl / time.Second),
+			Deadline:   s.Now().Add(timeout),
+		})
+		if err != nil {
+			return nil, err
+		}
+		return rendered{key: res.Key, size: res.Size, mime: res.Mime, timings: res.Timings}, nil
+	})
+	if err != nil {
+		return rendered{}, err
+	}
+	out := v.(rendered)
+	out.cached = !led // singleflight's shared flag is also true for the leader, so track leadership ourselves
+	return out, nil
+}
+
+func (s *server) respond(w http.ResponseWriter, r *http.Request, reqID, responseType string, out rendered) {
+	w.Header().Set("X-Request-Id", reqID)
+	cacheHdr := "MISS"
+	if out.cached {
+		cacheHdr = "HIT"
+	}
+	w.Header().Set("X-Cache", cacheHdr)
+
+	switch responseType {
+	case "json", "redirect":
+		url, err := s.Store.Presign(r.Context(), out.key, s.PresignTTL)
+		if err != nil {
+			slog.Error("presign", "err", err, "request_id", reqID)
+			writeError(w, reqID, "internal_error", "Could not create a download URL.", nil)
+			return
+		}
+		if responseType == "redirect" {
+			http.Redirect(w, r, url, http.StatusFound)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"url":          url,
+			"expires_at":   s.Now().Add(s.PresignTTL).UTC().Format(time.RFC3339),
+			"content_type": out.mime,
+			"size":         out.size,
+			"cache_hit":    out.cached,
+		})
+	default:
+		body, info, err := s.Store.Get(r.Context(), out.key)
+		if err != nil {
+			slog.Error("read render", "err", err, "request_id", reqID)
+			writeError(w, reqID, "internal_error", "Could not read the render.", nil)
+			return
+		}
+		defer func() { _ = body.Close() }()
+		mime := info.ContentType
+		if mime == "" {
+			mime = out.mime
+		}
+		w.Header().Set("Content-Type", mime)
+		w.Header().Set("Content-Length", strconv.FormatInt(info.Size, 10))
+		w.Header().Set("Cache-Control", "private, max-age=0")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.Copy(w, body)
+	}
+}

@@ -4,7 +4,7 @@ Last updated: 2026-12-07. Read this, then `CLAUDE.md` and the relevant `docs/PRD
 
 ## Where things stand
 
-Phase 0 is done except the Obscura half of Spike B.
+Phase 0 is done. Next up is Phase 1.
 
 | Item | State | Where |
 | --- | --- | --- |
@@ -15,7 +15,7 @@ Phase 0 is done except the Obscura half of Spike B.
 | Session-start hook (Postgres, deps, local `DATABASE_URL`) | Merged | `.claude/settings.json`, `scripts/session-start.sh` |
 | Spike A: UI stack | Done: **shadcn/ui on Base UI + Tailwind v4** (StyleX dropped) | ADR 0002, `packages/ui`, `apps/web` |
 | Spike B: engines, Chromium half | Done | ADR 0003, `apps/worker/spike` |
-| Spike B: engines, Obscura half | **Blocked**, see below | ADR 0003 |
+| Spike B: engines, Obscura half | Done: opt-in lite engine only | ADR 0003 |
 
 Branch `claude/laughing-thompson-n117ee` holds the Spike A and B commits on top of `main`; see the PR opened from it.
 
@@ -23,7 +23,7 @@ Branch `claude/laughing-thompson-n117ee` holds the Spike A and B commits on top 
 
 - **ADR 0001:** Biome for lint and format (no ESLint/Prettier). Markdown, Go and Python are excluded; Biome parses Tailwind directives in CSS.
 - **ADR 0002:** UI is shadcn/ui (`base-nova`, Base UI primitives), Tailwind v4, `next-themes`. This reverses the PRD's "StyleX, no shadcn" rule; `CLAUDE.md` and the PRD are updated.
-- **ADR 0003 (proposed):** Chromium stays the default engine. Obscura stays opt-in and unshipped until its spike is complete.
+- **ADR 0003 (accepted):** Chromium stays the default engine. Obscura v0.2.8 works over `connectOverCDP` with `route()` and Ghostery, uses about 3.5x less memory, but has weaker fidelity (no web fonts, layout drift), slower screenshots and weaker blocking. It stays opt-in.
 - MinIO uses Chainguard images (`cgr.dev/chainguard/minio`, `cgr.dev/chainguard/minio-client`), because `minio/minio` and `minio/mc` are gone from Docker Hub.
 - Go: `go.mod` names Go 1.27.4; `sqlc` and `air` are pinned with the `tool` directive (`go tool sqlc`, `go tool air`).
 - Workspace TS packages export source (`exports` → `src/*.ts`); there is no build step except `next build`. `apps/web` is CommonJS (no `"type": "module"`).
@@ -31,18 +31,64 @@ Branch `claude/laughing-thompson-n117ee` holds the Spike A and B commits on top 
 
 ## Open items
 
-1. **Finish Spike B (Obscura).** The v0.2.8 release (`https://github.com/h4ckf0r0day/obscura/releases/download/v0.2.8/obscura-x86_64-linux.tar.gz`) downloads, but this session's permission mode refused to run a downloaded third-party binary. Approve running it, then:
-   ```bash
-   OBSCURA_BIN=/path/to/obscura pnpm --filter @repo/worker spike obscura
-   ```
-   Fill in the Obscura table and the questions in ADR 0003 (connectOverCDP vs Puppeteer, `route()`, Ghostery, fidelity, RSS), then mark the ADR accepted.
-2. **Bot walls** (ADR 0003 finding 2): Unsplash, Medium and CNN return block pages to headless Chrome from a datacenter IP, and the harness counts them as successes. Decide in Phase 2 how to detect these and whether they count toward usage.
-3. **Cookie walls** (finding 3): prebuilt ads+tracking lists leave the Guardian consent modal visible. Use Ghostery's full lists plus our own rules. Spiegel and Le Monde showed no wall from this IP, so the cookie-wall test set needs an EU egress or different sites.
-4. **`testdata/`** (`signing-vectors.json`, `ssrf-cases.json`) doesn't exist yet. It's referenced by CLAUDE.md rules and arrives in Phase 3.
-5. **Not yet built:** `infra/fly.api.toml`, `infra/fly.worker.toml`, the worker Dockerfile, and a worker service in compose.
-6. **PRD open questions** are still open: product name and package scope, demo login model, nightly reset details, Fly region.
+1. **Bot walls** (ADR 0003 finding 2): Unsplash, Medium and CNN return block pages to headless Chrome from a datacenter IP, and the harness counts them as successes. Decide in Phase 2 how to detect these and whether they count toward usage.
+2. **Cookie walls** (finding 3): prebuilt ads+tracking lists leave the Guardian consent modal visible. Use Ghostery's full lists plus our own rules. Spiegel and Le Monde showed no wall from this IP, so the cookie-wall test set needs an EU egress or different sites.
+3. **`testdata/`** (`signing-vectors.json`, `ssrf-cases.json`) doesn't exist yet. It's referenced by CLAUDE.md rules and arrives in Phase 3.
+4. **Not yet built:** `infra/fly.api.toml`, `infra/fly.worker.toml`, the worker Dockerfile, and a worker service in compose.
+5. **PRD open questions** are still open: product name and package scope, demo login model, nightly reset details, Fly region.
 
-## Next: Phase 1 (vertical slice)
+## Phase 1 progress
+
+- [x] 1. `packages/schema`: core options (`url`, `engine`, `format`, `image_quality`, viewport, `device_scale_factor`, `full_page`, `block_ads`, `dark_mode`, `delay`, `timeout`, `response_type`), error codes with HTTP status, `coerceQuery()` for GET strings. `pnpm --filter @repo/schema build` writes `generated/render-options.schema.json` and `error-codes.json` (committed; Go reads them).
+- [x] 2. `packages/db`: Drizzle schema for every PRD table (better-auth defaults + product tables), migration `0000`, `src/crypto.ts` (AES-256-GCM, format `v1:<iv>:<tag>:<ct>`, base64; the Go API must implement the same to read `secret_key_enc`), idempotent seed (plans `free`/`pro`, `demo-user`, key `demo_access_key` / `demo_secret_key` on localhost only; non-local DBs need `ENCRYPTION_KEY` and `DEMO_ACCESS_KEY`). Run `pnpm --filter @repo/db migrate && pnpm --filter @repo/db seed`.
+- [x] 3. `apps/api`: `GET /v1/take` end to end against fakes plus real Postgres/NATS.
+  - `sqlc.yaml` reads `packages/db/migrations`; one query (`GetAPIKeyByAccessKey`), cached in memory (`KeyCache`, TTL `KEY_CACHE_TTL_SECONDS`, misses cached too, infra errors not).
+  - `internal/options` validates against an embedded copy of `packages/schema/generated/render-options.schema.json` (refresh with `go generate ./internal/options ./internal/apierr` after `pnpm --filter @repo/schema build`; a test fails on drift). Query values are coerced by the schema's declared types.
+  - Cache key = sha256(engine + canonical JSON of non-default, visual options). `timeout` is excluded too (a longer budget can't change the image); this extends the PRD's exclusion list.
+  - Object key `renders/{user_id}/{cache_key}.{png|jpg|webp}`; freshness uses the object's `LastModified` plus a `ttl` metadata value (seconds) that the worker should set, default `CACHE_TTL_SECONDS`.
+  - `internal/jobs`: embedded JetStream (`RENDER_JOBS`, work-queue, in-process, no TCP port), dispatcher with `WORKER_CONCURRENCY` in flight, retries on 429/unreachable until the job deadline (busy at deadline → `render_capacity_exceeded`, otherwise `render_timeout`).
+  - **Worker contract (step 4):** `POST /render`, `Authorization: Bearer $WORKER_TOKEN`, body `{job_id,user_id,cache_key,object_key,options,ttl_seconds,deadline}`. Success `200 {key,size,mime,timings?}`; busy `429`; failure `{error:{code,message}}` with a code from `packages/schema` (e.g. `422 blocked_destination`). The worker must upload to `object_key` with metadata `ttl`.
+  - Auth today: `X-Access-Key` header or `access_key` query param. `signature`/`expires` are ignored until Phase 3 (signed URLs), so do not treat a signature as verified.
+  - Not yet built (Phase 2/3 per PRD): rate limits, quotas, usage/request-log batching, async jobs, `POST /v1/take`, `/v1/jobs`, `/v1/usage`, `singleflight` across instances.
+  - The R2/MinIO wrapper is only unit-tested; the first real round trip happens in step 4 with MinIO.
+- [x] 4. `apps/worker`: `POST /render` (bearer `WORKER_TOKEN`, constant-time compare), `GET /healthz`.
+  - `RenderEngine` interface (`src/engine.ts`) with the Chromium engine (`src/engines/chromium.ts`): one browser, a `newContext()` per job (closed by the Effect Scope), relaunch if the browser died. Supports viewport, `device_scale_factor`, `full_page` (viewport grown to the page height, capped at 16,384 px), `dark_mode`, `delay`, `block_ads` (Ghostery lists; fails open with a log line if the lists can't load), png/jpeg/webp (webp via CDP, Playwright can't emit it). Obscura is not wired in yet.
+  - Minimal SSRF guard (`src/guard.ts`) on every request (page-level route registered after Ghostery, plus a context-level backstop for popups): scheme allowlist and DNS-resolved private/loopback/link-local/multicast/reserved block (any private answer blocks). Top-level blocked → `blocked_destination`; unresolvable host → `navigation_failed`; blocked subresources are dropped and the page still renders. **Phase 3 still owes:** IP pinning against DNS rebinding, redirect cap, and `testdata/ssrf-cases.json`.
+  - Capacity is `WORKER_CONCURRENCY`; over that it answers 429 (the API dispatcher retries until the job deadline). Jobs past their deadline are dropped; the render is cut off at the deadline (`render_timeout`).
+  - `src/storage.ts` uploads with `@aws-sdk/client-s3` (path-style) and writes the `ttl` metadata the API's cache check reads. Worker env: `CHROME_PATH`, `WORKER_TOKEN`, `WORKER_PORT` (8081), `R2_*`.
+  - Job contract lives in `packages/schema/src/job.ts` (`RenderJob`, `RenderResult`, `WorkerError`); the Go structs in `apps/api/internal/jobs` mirror it by hand.
+
+**Phase 1 locally: done.** Verified with real Postgres, embedded NATS, the real worker and Chromium, and `scripts/fake-s3.mjs` standing in for MinIO (this session could not pull container images or run downloaded servers): `curl "localhost:8080/v1/take?url=https://example.com&access_key=demo_access_key" > out.png` gives a 1280×800 PNG; a repeat is `X-Cache: HIT` and byte-identical; 4 concurrent identical requests produce one render; `169.254.169.254` and `localhost` are refused with `blocked_destination`.
+
+To run it by hand (four terminals; MinIO via compose instead of the stub if Docker works for you):
+
+```bash
+node scripts/fake-s3.mjs   # or: docker compose -f infra/docker-compose.yml up -d minio minio-init
+```
+
+```bash
+cd apps/worker && WORKER_TOKEN=dev CHROME_PATH=$CHROME_PATH R2_ACCESS_KEY_ID=x R2_SECRET_ACCESS_KEY=y pnpm start
+```
+
+```bash
+cd apps/api && WORKER_TOKEN=dev R2_ACCESS_KEY_ID=x R2_SECRET_ACCESS_KEY=y go run ./cmd/api
+```
+
+Note `R2_BUCKET` in this cloud environment is `renders`, so keys come out as `renders/renders/...`; the compose default bucket is `screenshots`.
+
+**Phase 1 still owes:** the same curl against real MinIO (SigV4 and presigned URLs are only unit-tested against the stub), then `infra/fly.api.toml`, `infra/fly.worker.toml`, the worker Dockerfile and a deploy for the "and on Fly" half of the done-when. Those need a Fly account and an owner decision on region/product name (PRD open questions).
+
+## Phase 2 progress (clean capture and options)
+
+- [x] Schema (`packages/schema/src/render-options.ts`): `html`/`markdown` inputs (exactly one of `url|html|markdown`, a cross-field rule emitted into the JSON Schema `allOf`), `selector`, `hide_selectors`, `block_cookie_banners`, `block_chats`, `reduced_motion`, `wait_for_selector`, `click_selector`, `styles`, `scripts` (≤100 KB each), `user_agent`, `headers`, `cookies`, `format=pdf` with `pdf_paper_format`/`pdf_landscape` (`selector` can't be combined with pdf). Cross-field rules live in `CROSS_FIELD_RULES` as a Zod check plus a JSON Schema fragment so Go and TS agree.
+- [x] API: `POST /v1/take` (JSON body, ≤6 MiB; `X-Access-Key` or `access_key`), array options via repeated query keys, NATS `MaxPayload` raised to 8 MiB for inline html. GET and POST share cache entries.
+- [x] Worker capture pipeline (`apps/worker/src/capture/`): input load (url / html / markdown via `marked`), cookies, styles, scripts, waits, click, delay, lazy-load scrolling before full-page, element capture, PDF, cleaners. Full-page and webp use CDP `captureBeyondViewport` with a clip so `vh` layouts, `device_scale_factor` and the 16,384 px cap all hold.
+- [x] Golden tests: 10 text-free fixtures in `apps/worker/golden/` compared with pixelmatch (≤0.2% pixels). `UPDATE_GOLDEN=1 pnpm --filter @repo/worker test golden` regenerates; review the PNGs by eye before committing. They are skipped without `CHROME_PATH`; a different Chrome build may need a tolerance bump.
+- [x] Cookie banners gone on 6 consent-wall sites plus The Verge's bar, verified before/after by eye: ADR 0004.
+- Deliberately not done yet: `device` presets, `image_width` (needs an image library), geolocation/timezone, Obscura wiring, recycling the browser after N jobs, `option_not_supported_by_engine` (only Chromium exists), bot-wall detection.
+- Still open for this phase's "live" checks: nothing automated runs against the real sites in CI (`spike/cookie-walls.ts` is manual by design: results depend on egress IP).
+
+## Phase 1 plan (kept for reference)
 
 Goal (PRD "Build phases"): `curl "$API/v1/take?url=https://example.com&access_key=…" > out.png` works locally, then on Fly.
 
@@ -63,7 +109,7 @@ Keep commits small, one phase task each; write tests alongside.
   Postgres runs natively here, so don't start the compose `postgres` service (port 5432 clash).
 - `/usr/bin/google-chrome` is a wrapper around Playwright's Chromium build in `/opt/pw-browsers`; `CHROME_PATH` points at it.
 - Go 1.24 is preinstalled; `GOTOOLCHAIN=auto` fetches 1.27.4 on first use.
-- Running third-party binaries or unofficial container images has been refused by the session's permission classifier. Ask the owner first.
+- Third-party binaries: the owner approved running the Obscura release (`obscura-x86_64-linux.tar.gz`) for the spike. Extract downloads into their own empty directory outside the repo. Ask again for other binaries or unofficial images.
 - Real websites are reachable through the proxy; the GitHub REST API only works for this repository (use `git ls-remote` for others).
 
 ## Commands
@@ -89,3 +135,25 @@ Add a UI component (writes to `packages/ui`):
 ```bash
 cd apps/web && pnpm dlx shadcn@latest add <name>
 ```
+
+## Phase 3 progress (safety and correctness)
+
+Done:
+- Signed GET URLs: `internal/signing` (canonical query, constant-time verify), `testdata/signing-vectors.json`
+  (generated by `testdata/gen-signing-vectors.mjs`), Go suite passes. `invalid_signature` / `signature_expired`
+  wired in `authenticate`; the signature must cover `access_key` and match the header key if both are sent.
+- API now needs `ENCRYPTION_KEY` (base64, 32 bytes) to decrypt `secret_key_enc` (`auth.Decrypt`, tested against the TS implementation).
+- SSRF: `testdata/ssrf-cases.json` drives `guard.test.ts`; redirect handling rewritten (ADR 0005); localhost names and
+  `::7f00:1` (IPv4-compatible) now blocked.
+- Cross-field validation errors carry the Zod message (`x-message`).
+
+- Rate limits and quotas (`internal/limits`): per-account token bucket (plan `rate_per_minute`, burst = one minute),
+  `max_concurrency` slots, monthly quota from `usage_counters` (loaded once per period, counted in memory, flushed every
+  `USAGE_FLUSH_SECONDS`). Only successful uncached renders consume quota; cache hits and failures are counted separately.
+  `rate_limited` / `quota_exceeded` carry `Retry-After` (quota: seconds to the period end). Plan is cached with the key (60 s).
+  Verified against local Postgres: signed request, bad signature, failure counter flushed.
+- Local DB note: the seeded demo key is encrypted with whatever `ENCRYPTION_KEY` was set when seeding; if the API logs
+  `decryption failed`, delete the `demo_access_key` row and re-run the seed with the current key.
+
+Open in Phase 3: IP pinning (ADR 0005), `requests` log batching (usage counters are batched, request rows are not yet),
+Node/Python signing vectors (Phase 6), Fly configs still deferred.
