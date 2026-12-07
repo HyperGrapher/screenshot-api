@@ -1,10 +1,7 @@
-import { z } from 'zod';
-
 /**
- * Render engines. The full render options schema lands in Phase 1; this file
- * is the single contract that the API, worker, SDKs and dashboard import.
+ * The single contract that the API, worker, SDKs and dashboard import.
+ * Render options are defined in `render-options.ts` and nowhere else.
  */
-export const Engine = z.enum(['chromium', 'obscura']);
-export type Engine = z.infer<typeof Engine>;
-
-export const DEFAULT_ENGINE: Engine = 'chromium';
+export * from './engine';
+export * from './errors';
+export * from './render-options';

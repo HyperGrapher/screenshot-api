@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "url": {
+      "type": "string",
+      "format": "uri",
+      "description": "Page to capture (http or https)."
+    },
+    "engine": {
+      "default": "chromium",
+      "description": "Render engine.",
+      "type": "string",
+      "enum": [
+        "chromium",
+        "obscura"
+      ]
+    },
+    "format": {
+      "default": "png",
+      "type": "string",
+      "enum": [
+        "png",
+        "jpeg",
+        "webp"
+      ]
+    },
+    "image_quality": {
+      "default": 80,
+      "description": "jpeg/webp quality.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100
+    },
+    "viewport_width": {
+      "default": 1280,
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 3840
+    },
+    "viewport_height": {
+      "default": 800,
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2160
+    },
+    "device_scale_factor": {
+      "default": 1,
+      "type": "number",
+      "minimum": 1,
+      "maximum": 4
+    },
+    "full_page": {
+      "default": false,
+      "type": "boolean"
+    },
+    "block_ads": {
+      "default": true,
+      "type": "boolean"
+    },
+    "dark_mode": {
+      "default": false,
+      "type": "boolean"
+    },
+    "delay": {
+      "default": 0,
+      "description": "Extra seconds to wait after load.",
+      "type": "number",
+      "minimum": 0,
+      "maximum": 30
+    },
+    "timeout": {
+      "default": 30,
+      "description": "Whole-render budget in seconds.",
+      "type": "number",
+      "minimum": 1,
+      "maximum": 60
+    },
+    "response_type": {
+      "default": "binary",
+      "type": "string",
+      "enum": [
+        "binary",
+        "json",
+        "redirect"
+      ]
+    }
+  },
+  "required": [
+    "url"
+  ],
+  "additionalProperties": false
+}

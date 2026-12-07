@@ -37,6 +37,11 @@ Branch `claude/laughing-thompson-n117ee` holds the Spike A and B commits on top 
 4. **Not yet built:** `infra/fly.api.toml`, `infra/fly.worker.toml`, the worker Dockerfile, and a worker service in compose.
 5. **PRD open questions** are still open: product name and package scope, demo login model, nightly reset details, Fly region.
 
+## Phase 1 progress
+
+- [x] 1. `packages/schema`: core options (`url`, `engine`, `format`, `image_quality`, viewport, `device_scale_factor`, `full_page`, `block_ads`, `dark_mode`, `delay`, `timeout`, `response_type`), error codes with HTTP status, `coerceQuery()` for GET strings. `pnpm --filter @repo/schema build` writes `generated/render-options.schema.json` and `error-codes.json` (committed; Go reads them).
+- [ ] 2-4 below.
+
 ## Next: Phase 1 (vertical slice)
 
 Goal (PRD "Build phases"): `curl "$API/v1/take?url=https://example.com&access_key=…" > out.png` works locally, then on Fly.

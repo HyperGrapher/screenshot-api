@@ -12,7 +12,9 @@
       "!**/next-env.d.ts",
       "!sdks/python/.venv",
       "!apps/api",
-      "!**/*.md"
+      "!**/*.md",
+      "!packages/schema/generated",
+      "!apps/worker/spike/results"
     ]
   }
 }
