@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"golang.org/x/sync/singleflight"
@@ -15,6 +16,7 @@ import (
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/apierr"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/auth"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/jobs"
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/limits"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/storage"
 )
 
@@ -37,6 +39,8 @@ type Deps struct {
 	CacheTTL   time.Duration
 	PresignTTL time.Duration
 	Now        func() time.Time
+	// Limits enforces rate limits, concurrency and quota; nil disables them.
+	Limits *limits.Limits
 }
 
 type server struct {
@@ -79,13 +83,22 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func writeError(w http.ResponseWriter, requestID, code, message string, details any) {
+	writeErrorAfter(w, requestID, code, message, details, 5*time.Second)
+}
+
+// writeErrorAfter is writeError with an explicit Retry-After for codes that carry one.
+func writeErrorAfter(w http.ResponseWriter, requestID, code, message string, details any, retry time.Duration) {
 	if !apierr.Known(code) {
 		slog.Error("unknown error code", "code", code, "request_id", requestID)
 		code = "internal_error"
 	}
 	w.Header().Set("X-Request-Id", requestID)
 	if apierr.RetryAfter(code) {
-		w.Header().Set("Retry-After", "5")
+		secs := int64((retry + time.Second - 1) / time.Second)
+		if secs < 1 {
+			secs = 1
+		}
+		w.Header().Set("Retry-After", strconv.FormatInt(secs, 10))
 	}
 	writeJSON(w, apierr.Status(code), apierr.Body{Error: apierr.Inner{
 		Code: code, Message: message, Details: details, RequestID: requestID,

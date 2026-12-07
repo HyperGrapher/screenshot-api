@@ -17,6 +17,7 @@ import (
 
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/auth"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/jobs"
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/limits"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/signing"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/storage"
 )
@@ -411,5 +412,74 @@ func TestSignedURLs(t *testing.T) {
 	rec := get(h, signedPath("sk_demo", base()), "X-Access-Key", "ak_other")
 	if rec.Code != 403 {
 		t.Fatalf("header/query key mismatch: %d", rec.Code)
+	}
+}
+
+func limitedSetup(t *testing.T, plan auth.Plan) (http.Handler, *fakeJobs) {
+	t.Helper()
+	store := newMem()
+	fj := &fakeJobs{store: store}
+	h := New(Deps{
+		Keys:  fakeKeys{"ak_demo": {ID: "k1", UserID: "u1", Secret: "sk_demo", Plan: plan}},
+		Store: store, Jobs: fj, CacheTTL: time.Hour, PresignTTL: time.Minute,
+		Limits: limits.New(nil),
+	})
+	return h, fj
+}
+
+func TestRateLimit(t *testing.T) {
+	h, _ := limitedSetup(t, auth.Plan{RatePerMinute: 2})
+	for i := 0; i < 2; i++ {
+		if rec := get(h, "/v1/take?url=https%3A%2F%2Fexample.com", "X-Access-Key", "ak_demo"); rec.Code != 200 {
+			t.Fatalf("request %d: %d", i, rec.Code)
+		}
+	}
+	rec := get(h, "/v1/take?url=https%3A%2F%2Fexample.com", "X-Access-Key", "ak_demo")
+	if rec.Code != 429 || errCode(t, rec) != "rate_limited" {
+		t.Fatalf("got %d %s", rec.Code, rec.Body)
+	}
+	if n, err := strconv.Atoi(rec.Header().Get("Retry-After")); err != nil || n < 1 || n > 60 {
+		t.Fatalf("Retry-After %q", rec.Header().Get("Retry-After"))
+	}
+}
+
+func TestQuotaOnlyCountsUncachedRenders(t *testing.T) {
+	now := time.Now()
+	h, fj := limitedSetup(t, auth.Plan{
+		MonthlyQuota: 2, PeriodStart: now.Add(-24 * time.Hour), PeriodEnd: now.Add(48 * time.Hour),
+	})
+	call := func(u string) *httptest.ResponseRecorder {
+		return get(h, "/v1/take?url="+url.QueryEscape(u), "X-Access-Key", "ak_demo")
+	}
+	if call("https://a.example").Code != 200 || call("https://a.example").Code != 200 { // second is a cache hit
+		t.Fatal("first two requests should succeed")
+	}
+	if call("https://b.example").Code != 200 { // second real render: quota now 2/2
+		t.Fatal("second distinct render should succeed")
+	}
+	rec := call("https://c.example")
+	if rec.Code != 429 || errCode(t, rec) != "quota_exceeded" {
+		t.Fatalf("got %d %s", rec.Code, rec.Body)
+	}
+	if n, _ := strconv.Atoi(rec.Header().Get("Retry-After")); n < 47*3600 || n > 48*3600+5 {
+		t.Fatalf("Retry-After should point at the period end, got %d", n)
+	}
+	if fj.calls.Load() != 2 {
+		t.Fatalf("renders = %d, want 2", fj.calls.Load())
+	}
+}
+
+func TestConcurrencyLimit(t *testing.T) {
+	h, fj := limitedSetup(t, auth.Plan{MaxConcurrency: 1})
+	fj.delay = 300 * time.Millisecond
+	done := make(chan int)
+	go func() { done <- get(h, "/v1/take?url=https%3A%2F%2Fa.example", "X-Access-Key", "ak_demo").Code }()
+	time.Sleep(100 * time.Millisecond)
+	rec := get(h, "/v1/take?url=https%3A%2F%2Fb.example", "X-Access-Key", "ak_demo")
+	if rec.Code != 429 || errCode(t, rec) != "rate_limited" {
+		t.Fatalf("got %d %s", rec.Code, rec.Body)
+	}
+	if code := <-done; code != 200 {
+		t.Fatalf("first request: %d", code)
 	}
 }

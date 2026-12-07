@@ -10,6 +10,15 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
+// Plan is the user's subscription limits, cached with the key.
+type Plan struct {
+	RatePerMinute  int
+	MonthlyQuota   int
+	MaxConcurrency int
+	PeriodStart    time.Time
+	PeriodEnd      time.Time
+}
+
 // Key is the cached view of an api_keys row.
 type Key struct {
 	ID        string
@@ -17,6 +26,7 @@ type Key struct {
 	SecretEnc string
 	// Secret is the decrypted secret key, kept in memory only; used to verify signed URLs.
 	Secret string
+	Plan   Plan
 }
 
 // ErrNotFound means the access key does not exist or has been revoked.

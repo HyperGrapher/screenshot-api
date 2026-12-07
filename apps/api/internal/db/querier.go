@@ -9,7 +9,10 @@ import (
 )
 
 type Querier interface {
+	AddUsage(ctx context.Context, arg AddUsageParams) error
 	GetAPIKeyByAccessKey(ctx context.Context, accessKey string) (GetAPIKeyByAccessKeyRow, error)
+	GetUsageRenders(ctx context.Context, arg GetUsageRendersParams) (int32, error)
+	GetUserPlan(ctx context.Context, userID string) (GetUserPlanRow, error)
 }
 
 var _ Querier = (*Queries)(nil)

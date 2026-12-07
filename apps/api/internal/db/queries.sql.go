@@ -11,6 +11,34 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const addUsage = `-- name: AddUsage :exec
+INSERT INTO usage_counters (user_id, period_start, renders, cache_hits, failures)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (user_id, period_start) DO UPDATE SET
+  renders = usage_counters.renders + EXCLUDED.renders,
+  cache_hits = usage_counters.cache_hits + EXCLUDED.cache_hits,
+  failures = usage_counters.failures + EXCLUDED.failures
+`
+
+type AddUsageParams struct {
+	UserID      string
+	PeriodStart pgtype.Timestamptz
+	Renders     int32
+	CacheHits   int32
+	Failures    int32
+}
+
+func (q *Queries) AddUsage(ctx context.Context, arg AddUsageParams) error {
+	_, err := q.db.Exec(ctx, addUsage,
+		arg.UserID,
+		arg.PeriodStart,
+		arg.Renders,
+		arg.CacheHits,
+		arg.Failures,
+	)
+	return err
+}
+
 const getAPIKeyByAccessKey = `-- name: GetAPIKeyByAccessKey :one
 SELECT id, user_id, access_key, secret_key_enc, revoked_at
 FROM api_keys
@@ -34,6 +62,52 @@ func (q *Queries) GetAPIKeyByAccessKey(ctx context.Context, accessKey string) (G
 		&i.AccessKey,
 		&i.SecretKeyEnc,
 		&i.RevokedAt,
+	)
+	return i, err
+}
+
+const getUsageRenders = `-- name: GetUsageRenders :one
+SELECT COALESCE(
+  (SELECT renders FROM usage_counters WHERE user_id = $1 AND period_start = $2), 0
+)::int AS renders
+`
+
+type GetUsageRendersParams struct {
+	UserID      string
+	PeriodStart pgtype.Timestamptz
+}
+
+func (q *Queries) GetUsageRenders(ctx context.Context, arg GetUsageRendersParams) (int32, error) {
+	row := q.db.QueryRow(ctx, getUsageRenders, arg.UserID, arg.PeriodStart)
+	var renders int32
+	err := row.Scan(&renders)
+	return renders, err
+}
+
+const getUserPlan = `-- name: GetUserPlan :one
+SELECT p.rate_per_minute, p.monthly_quota, p.max_concurrency, s.period_start, s.period_end
+FROM subscriptions s
+JOIN plans p ON p.id = s.plan_id
+WHERE s.user_id = $1
+`
+
+type GetUserPlanRow struct {
+	RatePerMinute  int32
+	MonthlyQuota   int32
+	MaxConcurrency int32
+	PeriodStart    pgtype.Timestamptz
+	PeriodEnd      pgtype.Timestamptz
+}
+
+func (q *Queries) GetUserPlan(ctx context.Context, userID string) (GetUserPlanRow, error) {
+	row := q.db.QueryRow(ctx, getUserPlan, userID)
+	var i GetUserPlanRow
+	err := row.Scan(
+		&i.RatePerMinute,
+		&i.MonthlyQuota,
+		&i.MaxConcurrency,
+		&i.PeriodStart,
+		&i.PeriodEnd,
 	)
 	return i, err
 }

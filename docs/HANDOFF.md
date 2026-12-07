@@ -147,5 +147,13 @@ Done:
   `::7f00:1` (IPv4-compatible) now blocked.
 - Cross-field validation errors carry the Zod message (`x-message`).
 
-Open in Phase 3: IP pinning (ADR 0005), rate limits (token bucket per key) + quotas, usage metering,
+- Rate limits and quotas (`internal/limits`): per-account token bucket (plan `rate_per_minute`, burst = one minute),
+  `max_concurrency` slots, monthly quota from `usage_counters` (loaded once per period, counted in memory, flushed every
+  `USAGE_FLUSH_SECONDS`). Only successful uncached renders consume quota; cache hits and failures are counted separately.
+  `rate_limited` / `quota_exceeded` carry `Retry-After` (quota: seconds to the period end). Plan is cached with the key (60 s).
+  Verified against local Postgres: signed request, bad signature, failure counter flushed.
+- Local DB note: the seeded demo key is encrypted with whatever `ENCRYPTION_KEY` was set when seeding; if the API logs
+  `decryption failed`, delete the `demo_access_key` row and re-run the seed with the current key.
+
+Open in Phase 3: IP pinning (ADR 0005), `requests` log batching (usage counters are batched, request rows are not yet),
 Node/Python signing vectors (Phase 6), Fly configs still deferred.

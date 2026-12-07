@@ -12,6 +12,7 @@ import (
 
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/auth"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/jobs"
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/limits"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/options"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/signing"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/storage"
@@ -105,6 +106,28 @@ func (s *server) take(w http.ResponseWriter, r *http.Request, parse func() (opti
 	if !ok {
 		return
 	}
+	if s.Limits != nil {
+		if ok, wait := s.Limits.Allow(key.UserID, key.Plan); !ok {
+			writeErrorAfter(w, reqID, "rate_limited", "Too many requests. Slow down and retry.", nil, wait)
+			return
+		}
+		left, err := s.Limits.QuotaLeft(r.Context(), key.UserID, key.Plan)
+		if err != nil {
+			log.Error("quota lookup; failing open", "err", err)
+			left = true
+		}
+		if !left {
+			writeErrorAfter(w, reqID, "quota_exceeded", "The monthly render quota is used up.", nil,
+				key.Plan.PeriodEnd.Sub(s.Now()))
+			return
+		}
+		release, ok := s.Limits.Acquire(key.UserID, key.Plan)
+		if !ok {
+			writeError(w, reqID, "rate_limited", "Too many concurrent renders for this plan.", nil)
+			return
+		}
+		defer release()
+	}
 	opts, err := parse()
 	var ve *options.ValidationError
 	if errors.As(err, &ve) {
@@ -127,6 +150,7 @@ func (s *server) take(w http.ResponseWriter, r *http.Request, parse func() (opti
 
 	out, err := s.render(r.Context(), key, opts, cacheKey, objectKey)
 	if err != nil {
+		s.record(r.Context(), key, limits.Failure)
 		var re *jobs.RenderError
 		if errors.As(err, &re) {
 			log.Info("render failed", "code", re.Code)
@@ -137,8 +161,19 @@ func (s *server) take(w http.ResponseWriter, r *http.Request, parse func() (opti
 		writeError(w, reqID, "internal_error", "The render failed.", nil)
 		return
 	}
+	if out.cached {
+		s.record(r.Context(), key, limits.CacheHit)
+	} else {
+		s.record(r.Context(), key, limits.Render)
+	}
 	log.Info("take", "cache_hit", out.cached, "bytes", out.size)
 	s.respond(w, r, reqID, opts.String("response_type"), out)
+}
+
+func (s *server) record(ctx context.Context, key auth.Key, k limits.Kind) {
+	if s.Limits != nil {
+		s.Limits.Record(context.WithoutCancel(ctx), key.UserID, key.Plan, k)
+	}
 }
 
 // render returns a fresh cached object or renders it, sharing one render among identical requests.

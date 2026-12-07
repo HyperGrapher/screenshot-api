@@ -19,6 +19,7 @@ import (
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/config"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/db"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/jobs"
+	"github.com/hypergrapher/screenshot-api/apps/api/internal/limits"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/server"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/storage"
 )
@@ -54,12 +55,24 @@ func run(logger *slog.Logger) error {
 		if err != nil {
 			return auth.Key{}, err
 		}
+		plan, err := queries.GetUserPlan(ctx, row.UserID)
+		if err != nil {
+			return auth.Key{}, err
+		}
 		secret, err := auth.Decrypt(row.SecretKeyEnc, cfg.EncryptionKey)
 		if err != nil {
 			return auth.Key{}, err
 		}
-		return auth.Key{ID: row.ID.String(), UserID: row.UserID, SecretEnc: row.SecretKeyEnc, Secret: secret}, nil
+		return auth.Key{ID: row.ID.String(), UserID: row.UserID, SecretEnc: row.SecretKeyEnc, Secret: secret,
+			Plan: auth.Plan{
+				RatePerMinute: int(plan.RatePerMinute), MonthlyQuota: int(plan.MonthlyQuota), MaxConcurrency: int(plan.MaxConcurrency),
+				PeriodStart: plan.PeriodStart.Time, PeriodEnd: plan.PeriodEnd.Time,
+			}}, nil
 	}, cfg.KeyCacheTTL)
+
+	lim := limits.New(limits.PGStore{Q: queries})
+	flushed := make(chan struct{})
+	go func() { lim.Run(ctx, cfg.UsageFlushInterval); close(flushed) }()
 
 	store, err := storage.New(storage.Config{
 		Endpoint: cfg.R2Endpoint, AccessKey: cfg.R2AccessKeyID, Secret: cfg.R2Secret,
@@ -83,7 +96,7 @@ func run(logger *slog.Logger) error {
 	srv := &http.Server{
 		Addr: ":" + cfg.Port,
 		Handler: server.New(server.Deps{
-			Keys: keys, Store: store, Jobs: queue,
+			Keys: keys, Store: store, Jobs: queue, Limits: lim,
 			Ready: func() bool {
 				pctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 				defer cancel()
@@ -104,5 +117,7 @@ func run(logger *slog.Logger) error {
 	<-ctx.Done()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	return srv.Shutdown(shutdownCtx)
+	err = srv.Shutdown(shutdownCtx)
+	<-flushed // final usage flush
+	return err
 }

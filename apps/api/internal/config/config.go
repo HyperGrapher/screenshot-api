@@ -29,25 +29,28 @@ type Config struct {
 	PresignTTL time.Duration
 	// KeyCacheTTL bounds how long a key lookup (hit or miss) is trusted.
 	KeyCacheTTL time.Duration
+	// UsageFlushInterval is how often batched usage counters are written to Postgres.
+	UsageFlushInterval time.Duration
 }
 
 // FromEnv loads and validates the configuration.
 func FromEnv() (Config, error) {
 	c := Config{
-		Port:          get("PORT", "8080"),
-		DatabaseURL:   os.Getenv("DATABASE_URL"),
-		WorkerURL:     get("WORKER_URL", "http://localhost:8081"),
-		WorkerToken:   os.Getenv("WORKER_TOKEN"),
-		EncryptionKey: os.Getenv("ENCRYPTION_KEY"),
-		NATSStoreDir:  get("NATS_STORE_DIR", "./tmp/nats"),
-		R2Endpoint:    get("R2_ENDPOINT", "http://localhost:9000"),
-		R2AccessKeyID: os.Getenv("R2_ACCESS_KEY_ID"),
-		R2Secret:      os.Getenv("R2_SECRET_ACCESS_KEY"),
-		R2Bucket:      get("R2_BUCKET", "screenshots"),
-		R2Region:      get("R2_REGION", "auto"),
-		CacheTTL:      seconds("CACHE_TTL_SECONDS", 24*3600),
-		PresignTTL:    seconds("PRESIGN_TTL_SECONDS", 15*60),
-		KeyCacheTTL:   seconds("KEY_CACHE_TTL_SECONDS", 60),
+		Port:               get("PORT", "8080"),
+		DatabaseURL:        os.Getenv("DATABASE_URL"),
+		WorkerURL:          get("WORKER_URL", "http://localhost:8081"),
+		WorkerToken:        os.Getenv("WORKER_TOKEN"),
+		EncryptionKey:      os.Getenv("ENCRYPTION_KEY"),
+		NATSStoreDir:       get("NATS_STORE_DIR", "./tmp/nats"),
+		R2Endpoint:         get("R2_ENDPOINT", "http://localhost:9000"),
+		R2AccessKeyID:      os.Getenv("R2_ACCESS_KEY_ID"),
+		R2Secret:           os.Getenv("R2_SECRET_ACCESS_KEY"),
+		R2Bucket:           get("R2_BUCKET", "screenshots"),
+		R2Region:           get("R2_REGION", "auto"),
+		CacheTTL:           seconds("CACHE_TTL_SECONDS", 24*3600),
+		PresignTTL:         seconds("PRESIGN_TTL_SECONDS", 15*60),
+		KeyCacheTTL:        seconds("KEY_CACHE_TTL_SECONDS", 60),
+		UsageFlushInterval: seconds("USAGE_FLUSH_SECONDS", 5),
 	}
 	var err error
 	if c.R2UseSSL, err = strconv.ParseBool(get("R2_USE_SSL", "false")); err != nil {
