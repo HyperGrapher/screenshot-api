@@ -24,6 +24,7 @@ var failureMessages = map[string]string{
 	"render_timeout":           "The render did not finish in time.",
 	"storage_upload_failed":    "The render could not be copied to your storage target.",
 	"render_capacity_exceeded": "No render capacity was available in time.",
+	"quota_exceeded":           "The monthly render quota was used up before the job started.",
 }
 
 // accept stores the job, answers 202 and renders in the background. Quota and rate limit were
@@ -33,10 +34,20 @@ func (s *server) accept(w http.ResponseWriter, reqID string, key auth.Key, opts 
 		writeError(w, reqID, "internal_error", "Async jobs are not available.", nil)
 		return
 	}
+	release := func() {}
+	if s.Limits != nil {
+		r, ok := s.Limits.QueueAsync(key.UserID, key.Plan)
+		if !ok {
+			writeErrorAfter(w, reqID, "rate_limited", "Too many async jobs are queued. Wait for some to finish.", nil, 5*time.Second)
+			return
+		}
+		release = r
+	}
 	job, err := s.Async.Create(context.Background(), async.Job{
 		UserID: key.UserID, APIKeyID: key.ID, Options: opts, WebhookURL: opts.String("webhook_url"),
 	})
 	if err != nil {
+		release()
 		log.Error("create job", "err", err)
 		writeError(w, reqID, "internal_error", "Could not create the job.", nil)
 		return
@@ -45,6 +56,7 @@ func (s *server) accept(w http.ResponseWriter, reqID string, key auth.Key, opts 
 	s.bg.Add(1)
 	go func() {
 		defer s.bg.Done()
+		defer release()
 		s.runAsync(job, key)
 	}()
 	w.Header().Set("X-Request-Id", reqID)
@@ -68,6 +80,12 @@ func (s *server) runAsync(job async.Job, key auth.Key) {
 			return
 		}
 		defer release()
+		// The quota was checked when the job was accepted, but it may have waited for a slot while
+		// other renders used it up.
+		if left, err := s.Limits.QuotaLeft(ctx, key.UserID, key.Plan); err == nil && !left {
+			s.finishAsync(ctx, job, key, "", "quota_exceeded", limits.Failure)
+			return
+		}
 	}
 	if err := s.Async.Update(ctx, job.ID, async.Running, "", ""); err != nil {
 		log.Warn("mark running", "err", err)

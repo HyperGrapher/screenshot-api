@@ -999,3 +999,70 @@ func TestHeaderAuthStillWorks(t *testing.T) {
 		t.Fatalf("signed GET: %d %s", rec.Code, rec.Body)
 	}
 }
+
+func quotaAsyncSetup(t *testing.T, plan auth.Plan) (*API, *memJobs, *fakeJobs) {
+	t.Helper()
+	store := newMem()
+	fj := &fakeJobs{store: store, delay: 80 * time.Millisecond}
+	mj := newMemJobs()
+	api := NewAPI(Deps{
+		Keys:  fakeKeys{"ak_demo": {ID: "k1", UserID: "u1", Secret: "sk_demo", Plan: plan}},
+		Store: store, Jobs: fj, CacheTTL: time.Hour, PresignTTL: time.Minute,
+		Limits: limits.New(nil), Async: mj, Webhooks: &fakeNotifier{},
+	})
+	t.Cleanup(api.Wait)
+	return api, mj, fj
+}
+
+func TestAsyncJobsRespectQuotaWhenTheyStart(t *testing.T) {
+	api, _, fj := quotaAsyncSetup(t, auth.Plan{RatePerMinute: 100, MonthlyQuota: 1, MaxConcurrency: 1})
+	var ids []string
+	for i := 0; i < 3; i++ {
+		// distinct urls: three real renders, not three cache hits
+		rec := get(api, "/v1/take?async=true&url=https%3A%2F%2Fexample.com%2F"+strconv.Itoa(i), "X-Access-Key", "ak_demo")
+		if rec.Code != 202 {
+			t.Fatalf("job %d: %d %s", i, rec.Code, rec.Body)
+		}
+		ids = append(ids, jobBody(t, rec)["job_id"].(string))
+	}
+	waitFor(t, "all jobs to finish", func() bool {
+		for _, id := range ids {
+			if st := jobBody(t, get(api, "/v1/jobs/"+id, "X-Access-Key", "ak_demo"))["status"]; st != "succeeded" && st != "failed" {
+				return false
+			}
+		}
+		return true
+	})
+	ok, quota := 0, 0
+	for _, id := range ids {
+		b := jobBody(t, get(api, "/v1/jobs/"+id, "X-Access-Key", "ak_demo"))
+		if b["status"] == "succeeded" {
+			ok++
+		} else if e, _ := b["error"].(map[string]any); e["code"] == "quota_exceeded" {
+			quota++
+		}
+	}
+	if ok != 1 || quota != 2 || fj.calls.Load() != 1 {
+		t.Fatalf("succeeded=%d quota_exceeded=%d renders=%d, want 1/2/1", ok, quota, fj.calls.Load())
+	}
+}
+
+func TestQueuedAsyncJobsAreCapped(t *testing.T) {
+	api, _, fj := quotaAsyncSetup(t, auth.Plan{RatePerMinute: 1000, MaxConcurrency: 1})
+	fj.delay = 300 * time.Millisecond
+	accepted, refused := 0, 0
+	for i := 0; i < 8; i++ {
+		rec := get(api, "/v1/take?async=true&url=https%3A%2F%2Fexample.com%2F"+strconv.Itoa(i), "X-Access-Key", "ak_demo")
+		switch {
+		case rec.Code == 202:
+			accepted++
+		case rec.Code == 429 && errCode(t, rec) == "rate_limited":
+			refused++
+		default:
+			t.Fatalf("job %d: %d %s", i, rec.Code, rec.Body)
+		}
+	}
+	if accepted != 4 || refused != 4 {
+		t.Fatalf("accepted=%d refused=%d, want 4/4 (4 x max_concurrency)", accepted, refused)
+	}
+}

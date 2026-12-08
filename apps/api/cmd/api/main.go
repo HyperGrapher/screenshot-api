@@ -86,10 +86,12 @@ func run(logger *slog.Logger) error {
 		if err != nil {
 			return auth.Key{}, err
 		}
+		// The stored period is only an anchor: derive the one that contains now.
+		periodStart, periodEnd := auth.CurrentPeriod(plan.PeriodStart.Time, plan.PeriodEnd.Time, time.Now())
 		return auth.Key{ID: id, UserID: userID, SecretEnc: secretEnc, Secret: secret,
 			Plan: auth.Plan{
 				RatePerMinute: int(plan.RatePerMinute), MonthlyQuota: int(plan.MonthlyQuota), MaxConcurrency: int(plan.MaxConcurrency),
-				PeriodStart: plan.PeriodStart.Time, PeriodEnd: plan.PeriodEnd.Time,
+				PeriodStart: periodStart, PeriodEnd: periodEnd,
 			}}, nil
 	}
 	keys := auth.NewKeyCache(func(ctx context.Context, accessKey string) (auth.Key, error) {
@@ -126,6 +128,7 @@ func run(logger *slog.Logger) error {
 	go func() { reqs.Run(batchCtx, cfg.UsageFlushInterval); close(reqsDone) }()
 
 	lim := limits.New(limits.PGStore{Q: queries})
+	lim.ReloadAfter = cfg.UsageReloadInterval
 	flushed := make(chan struct{})
 	go func() { lim.Run(batchCtx, cfg.UsageFlushInterval); close(flushed) }()
 

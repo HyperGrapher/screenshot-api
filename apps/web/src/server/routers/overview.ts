@@ -1,11 +1,16 @@
 import 'server-only';
-import { plans, requests, subscriptions, usageCounters } from '@repo/db';
+import { currentPeriod, plans, requests, subscriptions, usageCounters } from '@repo/db';
 import { and, desc, eq, gte, sql } from 'drizzle-orm';
 import { protectedProcedure, router } from '../trpc';
 
+const renamePeriod = (p: { start: Date; end: Date }) => ({
+  periodStart: p.start,
+  periodEnd: p.end,
+});
+
 export const overviewRouter = router({
   get: protectedProcedure.query(async ({ ctx }) => {
-    const [sub] = await ctx.db
+    const [stored] = await ctx.db
       .select({
         plan: plans.name,
         quota: plans.monthlyQuota,
@@ -17,6 +22,10 @@ export const overviewRouter = router({
       .from(subscriptions)
       .innerJoin(plans, eq(plans.id, subscriptions.planId))
       .where(eq(subscriptions.userId, ctx.userId));
+    // The stored period is only an anchor; the current one is derived (same rule as the API).
+    const sub = stored
+      ? { ...stored, ...renamePeriod(currentPeriod(stored.periodStart, stored.periodEnd)) }
+      : undefined;
 
     const [usage] = sub
       ? await ctx.db

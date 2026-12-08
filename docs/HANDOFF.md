@@ -268,3 +268,16 @@ re-sending a job after 3 dropped connections), WRK-003 (per-response and per-job
 API-001 (ADR 0009): an `access_key` in the query string now authenticates only with a valid
 `signature`, only on `GET /v1/take`. POST, jobs and usage accept only `X-Access-Key`. Unsigned
 query-string keys no longer work (owner decision), so old `?access_key=` links stop working.
+
+## Quota and periods (API-006, 007, 008, 010)
+
+- The nightly demo reset is switched off (workflow_dispatch only). Subscription periods now roll over
+  by themselves: the API and the dashboard derive the current period from the stored one by whole UTC
+  calendar months (`auth.CurrentPeriod`, `packages/db/src/period.ts`, shared `testdata/period-cases.json`),
+  so the demo account's quota resets monthly without a job.
+- The API re-reads a user's persisted usage every `USAGE_RELOAD_SECONDS` (60) once it has flushed, so
+  an external change to `usage_counters` reaches the running process.
+- A user whose first usage load failed no longer has renders counted twice; async jobs re-check the
+  quota when they start and a user may have at most 4 x max_concurrency queued async jobs.
+- API-015 (cached renders at quota): decided that an account at its quota gets no cached renders, which
+  is the current behaviour, so nothing changed.
