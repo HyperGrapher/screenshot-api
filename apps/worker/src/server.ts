@@ -134,7 +134,8 @@ export function createWorkerServer(deps: ServerDeps): WorkerServer {
       try {
         await deps.store.put(job.object_key, out.bytes, {
           contentType: out.mime,
-          ttlSeconds: job.ttl_seconds,
+          // ttl=0 marks a render cut short by its time budget: the API never serves it from cache.
+          ttlSeconds: out.truncated ? 0 : job.ttl_seconds,
           // Bounded by the job's own deadline (plus grace), so a stalled store cannot pin the slot.
           signal: AbortSignal.timeout(
             Math.max(5_000, Date.parse(job.deadline) - Date.now() + 5_000),

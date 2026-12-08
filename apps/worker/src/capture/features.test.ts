@@ -453,6 +453,17 @@ describe.skipIf(!chromePath)('capture features (CHROME_PATH)', () => {
         expect(Date.now() - started).toBeLessThan(12_000);
       }, 30_000);
 
+      it('flags a render whose settle step was cut short by a small timeout (stored with ttl=0)', async () => {
+        const out = await run({ url: u('/csr') }, open, 5_000);
+        expect(out.truncated).toBe(true);
+        expect(near(rgb(out.bytes, 100, 100), WHITE)).toBe(true);
+      }, 30_000);
+
+      it('does not flag a render that had its full settle budget, even if the page never settles', async () => {
+        expect((await run({ url: u('/spinner') })).truncated).toBeUndefined();
+        expect((await run({ url: u('/csr') })).truncated).toBeUndefined();
+      }, 40_000);
+
       it('does not delay a static page much', async () => {
         const started = Date.now();
         await run({ url: u('/boxes') });

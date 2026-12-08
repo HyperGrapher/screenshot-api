@@ -144,6 +144,8 @@ function toFulfillHeaders(headers: Array<[string, string]>): Record<string, stri
 /** Default cap for the settle step, and what is kept back for capture and upload. */
 const SETTLE_MAX_MS = 8_000;
 const SETTLE_RESERVE_MS = 5_000;
+/** loadLazyContent never scrolls for longer than this; a smaller remaining budget cuts it short. */
+const LAZY_LOAD_MAX_MS = 6_000;
 
 /** PRD: every redirect hop is re-checked by the guard, and chains are capped. */
 const MAX_REDIRECTS = 10;
@@ -315,21 +317,28 @@ export async function capture(
     });
     timings.prepare_ms = Math.round(performance.now() - t);
 
+    let truncated = false;
     if (o.wait_until_stable && o.format !== 'pdf') {
       t = performance.now();
       // Leave room for the capture and the upload.
+      const settleCap = deps.settleMaxMs ?? SETTLE_MAX_MS;
+      const settleMs = Math.min(settleCap, remainingMs() - SETTLE_RESERVE_MS);
       const result = await settle(context, page, {
-        maxMs: Math.min(deps.settleMaxMs ?? SETTLE_MAX_MS, remainingMs() - SETTLE_RESERVE_MS),
+        maxMs: settleMs,
         checkShell: o.url !== undefined,
         viewport: { width: o.viewport_width, height: o.viewport_height },
       });
       timings.settle_ms = Math.round(performance.now() - t);
       deps.log('settle', { ...result });
+      // Only the caller's own budget made this render worse: a longer timeout would have settled.
+      if (settleMs < settleCap && result.reason !== 'stable') truncated = true;
     }
 
     t = performance.now();
     if (o.full_page && !o.selector && o.format !== 'pdf') {
-      await loadLazyContent(page, LIMITS.maxFullPageHeight, remainingMs());
+      const budget = remainingMs();
+      if (budget < LAZY_LOAD_MAX_MS) truncated = true;
+      await loadLazyContent(page, LIMITS.maxFullPageHeight, budget);
     }
     timings.prepare_ms += Math.round(performance.now() - t);
 
@@ -343,7 +352,7 @@ export async function capture(
     if (bytes.length > LIMITS.maxOutputBytes) {
       throw new RenderError('internal_error', 'The render exceeds the 25 MB output limit.');
     }
-    return { bytes, mime: MIME[o.format], timings };
+    return { bytes, mime: MIME[o.format], timings, ...(truncated ? { truncated } : {}) };
   } catch (cause) {
     if (cause instanceof RenderError) throw cause;
     if (isTimeout(cause))

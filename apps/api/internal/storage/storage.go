@@ -25,11 +25,17 @@ type Info struct {
 	CreatedAt time.Time
 	// TTL is the freshness window the worker recorded in the object's `ttl` metadata (0 if absent).
 	TTL time.Duration
+	// NoCache is set when the worker wrote an explicit `ttl=0`: the render was cut short by its time
+	// budget (settle or lazy loading), so only the caller who asked for it should ever see it.
+	NoCache bool
 }
 
 // Fresh reports whether the object may still be served from cache. defaultTTL applies when the
 // object carries no ttl metadata.
 func (i Info) Fresh(now time.Time, defaultTTL time.Duration) bool {
+	if i.NoCache {
+		return false
+	}
 	ttl := i.TTL
 	if ttl <= 0 {
 		ttl = defaultTTL
@@ -110,6 +116,7 @@ func toInfo(st minio.ObjectInfo) Info {
 		if strings.EqualFold(k, "ttl") {
 			if n, err := strconv.Atoi(v); err == nil {
 				info.TTL = time.Duration(n) * time.Second
+				info.NoCache = n == 0
 			}
 		}
 	}

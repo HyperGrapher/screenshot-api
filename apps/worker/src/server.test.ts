@@ -1,4 +1,6 @@
+import { readFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
+import { RenderJob, RenderResult, WorkerError } from '@repo/schema';
 import { Effect } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { RenderEngine } from './engine';
@@ -41,7 +43,8 @@ function fakeEngine(
   };
 }
 
-const ok = () => Effect.succeed({ bytes: png, mime: 'image/png', timings: { navigate_ms: 5 } });
+const okOutput = { bytes: png, mime: 'image/png', timings: { navigate_ms: 5 } };
+const ok = () => Effect.succeed(okOutput);
 
 describe('worker server', () => {
   const stops: Array<() => void> = [];
@@ -90,6 +93,14 @@ describe('worker server', () => {
       key: 'renders/u1/ck.png',
       opts: { contentType: 'image/png', ttlSeconds: 3600 },
     });
+  });
+
+  it('uploads a budget-truncated render with ttl=0 so it is never served from cache', async () => {
+    const { post, puts } = await start(
+      fakeEngine(() => Effect.succeed({ ...okOutput, truncated: true })),
+    );
+    expect((await post(job())).status).toBe(200);
+    expect(puts[0]?.opts).toMatchObject({ ttlSeconds: 0 });
   });
 
   it('rejects missing and wrong tokens before doing any work', async () => {
@@ -284,5 +295,24 @@ describe('worker server lifecycle', () => {
     expect(((await res.json()) as { error: { message: string } }).error.message).toMatch(
       /options|object_key/,
     );
+  });
+});
+
+describe('Go↔worker wire format', () => {
+  // Written by apps/api/internal/jobs TestJobGolden; fails here when either side renames a field.
+  const golden = JSON.parse(
+    readFileSync(new URL('../../../testdata/render-job.json', import.meta.url), 'utf8'),
+  );
+  it('parses the job the Go API sends', () => {
+    const parsed = RenderJob.parse(golden.job);
+    expect(parsed).toMatchObject({
+      job_id: 'job_1',
+      ttl_seconds: 3600,
+      options: { full_page: true },
+    });
+  });
+  it('parses the result and error envelopes', () => {
+    expect(RenderResult.parse(golden.result).timings?.total_ms).toBe(900);
+    expect(WorkerError.parse(golden.error).error.code).toBe('render_timeout');
   });
 });

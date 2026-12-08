@@ -280,7 +280,7 @@ func (s *server) render(ctx context.Context, key auth.Key, opts options.Options,
 		info, err := s.Store.Head(lctx, objectKey)
 		lookup.End()
 		switch {
-		case err == nil && requested > 0 && s.Now().Before(info.CreatedAt.Add(ttl)),
+		case err == nil && !info.NoCache && requested > 0 && s.Now().Before(info.CreatedAt.Add(ttl)),
 			err == nil && requested == 0 && info.Fresh(s.Now(), s.CacheTTL):
 			telemetry.RecordCache(ctx, true)
 			return rendered{key: objectKey, cached: true, size: info.Size, mime: info.ContentType}, nil
