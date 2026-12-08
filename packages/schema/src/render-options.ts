@@ -88,6 +88,12 @@ export const RenderOptionsObject = z
     dark_mode: z.boolean().default(false),
     reduced_motion: z.boolean().default(false),
     delay: z.number().min(0).max(30).default(0).describe('Extra seconds to wait after load.'),
+    wait_until_stable: z
+      .boolean()
+      .default(true)
+      .describe(
+        'After load, wait for preloaders to disappear, client-rendered content to appear and the page to stop changing (bounded). false captures right after load.',
+      ),
     wait_for_selector: Selector.optional(),
     click_selector: Selector.optional().describe('Click this element before capture.'),
     styles: Inject.optional().describe('CSS injected into the page.'),

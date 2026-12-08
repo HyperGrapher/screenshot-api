@@ -111,6 +111,12 @@ class RenderOptions(BaseModel):
         float | None,
         Field(description='Extra seconds to wait after load.', ge=0.0, le=30.0),
     ] = 0
+    wait_until_stable: Annotated[
+        bool | None,
+        Field(
+            description='After load, wait for preloaders to disappear, client-rendered content to appear and the page to stop changing (bounded). false captures right after load.'
+        ),
+    ] = True
     wait_for_selector: Annotated[str | None, Field(max_length=500, min_length=1)] = None
     click_selector: Annotated[
         str | None,

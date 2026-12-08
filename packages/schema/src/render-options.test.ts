@@ -32,6 +32,7 @@ describe('RenderOptions defaults', () => {
       block_chats: false,
       dark_mode: false,
       reduced_motion: false,
+      wait_until_stable: true,
       delay: 0,
       timeout: 30,
       response_type: 'binary',

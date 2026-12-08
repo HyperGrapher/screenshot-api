@@ -54,6 +54,18 @@ describe.skipIf(!chromePath)('capture features (CHROME_PATH)', () => {
     '/delayed': page(
       '<script>setTimeout(()=>{const d=document.createElement("div");d.id="late";d.style.cssText="width:100px;height:100px;background:#00a000";document.body.appendChild(d)},500)</script>',
     ),
+    // A preloader that covers the page and fades out ~1.5 s after load, like a splash counter.
+    '/preloader': page(
+      '<div style="width:300px;height:300px;background:#00a000"></div><div id="pre" style="position:fixed;inset:0;z-index:900;background:#c00;transition:opacity .4s"></div><script>setTimeout(()=>{document.getElementById("pre").style.opacity="0"},1500);setTimeout(()=>document.getElementById("pre").remove(),1900)</script>',
+    ),
+    // A client-rendered shell: nothing but a script until the "app" mounts.
+    '/csr': page(
+      '<div id="root"></div><script>setTimeout(()=>{root.innerHTML=\'<div style="width:300px;height:300px;background:#00a000"></div>\'},1500)</script>',
+    ),
+    // Never stops moving: the settle step must still give up and capture.
+    '/spinner': page(
+      '<div style="width:300px;height:300px;background:#00a000"></div><div style="position:fixed;right:10px;top:10px;width:40px;height:40px;background:#c00;animation:s 1s linear infinite"></div><style>@keyframes s{to{transform:rotate(360deg)}}</style>',
+    ),
     '/click': page(
       '<button id="go" style="display:block;width:100px;height:50px" onclick="document.getElementById(\'box\').style.background=\'#00a000\'">go</button><div id="box" style="width:100px;height:100px;background:#c00"></div>',
     ),
@@ -278,9 +290,38 @@ describe.skipIf(!chromePath)('capture features (CHROME_PATH)', () => {
     it('waits for a selector that appears later', async () => {
       const out = await run({ url: u('/delayed'), wait_for_selector: '#late' });
       expect(near(rgb(out.bytes, 50, 50), GREEN)).toBe(true);
-      const early = await run({ url: u('/delayed') });
+      const early = await run({ url: u('/delayed'), wait_until_stable: false });
       expect(near(rgb(early.bytes, 50, 50), WHITE)).toBe(true);
     }, 30_000);
+
+    describe('wait_until_stable', () => {
+      it('waits out a preloader overlay that fades away after load', async () => {
+        const out = await run({ url: u('/preloader') });
+        expect(near(rgb(out.bytes, 100, 100), GREEN)).toBe(true);
+        const early = await run({ url: u('/preloader'), wait_until_stable: false });
+        expect(near(rgb(early.bytes, 100, 100), RED)).toBe(true);
+      }, 30_000);
+
+      it('waits for a client-rendered shell to mount', async () => {
+        const out = await run({ url: u('/csr') });
+        expect(near(rgb(out.bytes, 100, 100), GREEN)).toBe(true);
+        const early = await run({ url: u('/csr'), wait_until_stable: false });
+        expect(near(rgb(early.bytes, 100, 100), WHITE)).toBe(true);
+      }, 30_000);
+
+      it('gives up on a page that never stops animating', async () => {
+        const started = Date.now();
+        const out = await run({ url: u('/spinner') });
+        expect(near(rgb(out.bytes, 100, 100), GREEN)).toBe(true);
+        expect(Date.now() - started).toBeLessThan(12_000);
+      }, 30_000);
+
+      it('does not delay a static page much', async () => {
+        const started = Date.now();
+        await run({ url: u('/boxes') });
+        expect(Date.now() - started).toBeLessThan(4_000);
+      }, 30_000);
+    });
 
     it('fails with selector_not_found when the selector never appears', async () => {
       const e = await fails(run({ url: u('/boxes'), wait_for_selector: '#never' }));

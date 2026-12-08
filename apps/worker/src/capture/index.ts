@@ -8,6 +8,7 @@ import { renderMarkdown } from '../markdown';
 import { blockedCause, type Fetcher } from '../pinned-fetch';
 import { elementShot, MIME, pageShot, pdf } from './output';
 import { loadLazyContent, preparePage } from './page-control';
+import { settle } from './settle';
 
 export interface CaptureDeps {
   readonly guard: NetworkGuard;
@@ -17,6 +18,8 @@ export interface CaptureDeps {
   readonly blocker: PlaywrightBlocker | undefined;
   readonly log: (msg: string, extra?: Record<string, unknown>) => void;
   readonly selectorWaitMs?: number;
+  /** Upper bound for the "wait until the page looks finished" step (default 8 s). */
+  readonly settleMaxMs?: number;
 }
 
 const isTimeout = (e: unknown) => e instanceof Error && e.name === 'TimeoutError';
@@ -134,6 +137,10 @@ function toFulfillHeaders(headers: Array<[string, string]>): Record<string, stri
   }
   return out;
 }
+
+/** Default cap for the settle step, and what is kept back for capture and upload. */
+const SETTLE_MAX_MS = 8_000;
+const SETTLE_RESERVE_MS = 5_000;
 
 /** PRD: every redirect hop is re-checked by the guard, and chains are capped. */
 const MAX_REDIRECTS = 10;
@@ -255,10 +262,25 @@ export async function capture(
       log: deps.log,
       selectorWaitMs: deps.selectorWaitMs,
     });
+    timings.prepare_ms = Math.round(performance.now() - t);
+
+    if (o.wait_until_stable && o.format !== 'pdf') {
+      t = performance.now();
+      // Leave room for the capture and the upload.
+      const result = await settle(context, page, {
+        maxMs: Math.min(deps.settleMaxMs ?? SETTLE_MAX_MS, remainingMs() - SETTLE_RESERVE_MS),
+        checkShell: o.url !== undefined,
+        viewport: { width: o.viewport_width, height: o.viewport_height },
+      });
+      timings.settle_ms = Math.round(performance.now() - t);
+      deps.log('settle', { ...result });
+    }
+
+    t = performance.now();
     if (o.full_page && !o.selector && o.format !== 'pdf') {
       await loadLazyContent(page, LIMITS.maxFullPageHeight, remainingMs());
     }
-    timings.prepare_ms = Math.round(performance.now() - t);
+    timings.prepare_ms += Math.round(performance.now() - t);
 
     t = performance.now();
     let bytes: Buffer;

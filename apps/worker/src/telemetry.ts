@@ -119,6 +119,7 @@ export const STEPS = [
   ['browser.setup', 'setup_ms'],
   ['navigate', 'navigate_ms'],
   ['prepare', 'prepare_ms'],
+  ['settle', 'settle_ms'],
   ['capture', 'screenshot_ms'],
   ['upload', 'upload_ms'],
 ] as const;
@@ -129,7 +130,7 @@ export const STEPS = [
  * (context creation, routes, blocker). Call after the render, with the worker span as parent.
  */
 export function recordSteps(parent: Span, startMs: number, timings: Record<string, number>): void {
-  const named = ['navigate_ms', 'prepare_ms', 'screenshot_ms', 'upload_ms'];
+  const named = ['navigate_ms', 'prepare_ms', 'settle_ms', 'screenshot_ms', 'upload_ms'];
   const total = timings.total_ms ?? 0;
   const setup = Math.max(0, total - named.reduce((n, k) => n + (timings[k] ?? 0), 0));
   const durations: Record<string, number> = { ...timings, setup_ms: setup };

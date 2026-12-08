@@ -115,6 +115,11 @@
       "minimum": 0,
       "maximum": 30
     },
+    "wait_until_stable": {
+      "default": true,
+      "description": "After load, wait for preloaders to disappear, client-rendered content to appear and the page to stop changing (bounded). false captures right after load.",
+      "type": "boolean"
+    },
     "wait_for_selector": {
       "type": "string",
       "minLength": 1,

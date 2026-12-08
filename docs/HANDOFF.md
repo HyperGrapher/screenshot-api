@@ -237,3 +237,22 @@ Phase 4 is complete (done-criteria: 20 concurrent identical requests = 1 render;
 - **Obscura cancelled** (ADR 0007). Gone: the `engine` option, `option_not_supported_by_engine`, the engine in the cache key and metrics, `requests.engine` (migration `0002`: **run `pnpm --filter @repo/db migrate`**), the playground engine select (compare now means blocking on/off) and the Obscura spike. Earlier sections that mention Obscura are history.
 - **IP pinning done** (ADR 0005 update). The guard route fetches through `apps/worker/src/pinned-fetch.ts` (undici); the socket lookup calls `guard.resolvePinned` at connect time, so the connection only goes to vetted addresses. A rebinding resolver test and a "cookies set by responses survive" test were added. Verified against real HTTPS sites (example.com, Wikipedia, GitHub) and `169.254.169.254` is still refused.
 - Still open from the security list: WebSockets are not routed by Playwright's `route` (unchanged).
+
+
+## Waiting for the page to be ready (`wait_until_stable`)
+
+`load` fires on an empty shell for client-rendered sites and before preloaders finish, so a plain
+capture-after-load gave black screens (seen on a Vercel-hosted GSAP site with a 0 to 100 counter).
+The worker now runs `capture/settle.ts` after `prepare` unless `wait_until_stable=false`
+(default true; skipped for PDF):
+
+1. network idle (max 2 s) and fonts ready;
+2. loop until: no full-viewport fixed/absolute element with z-index >= 10 (preloader; ignored after 6 s,
+   so cookie walls do not hold a render), no empty client-rendered shell (url input only; ignored after 4 s),
+   and three consecutive low-resolution frames that differ by <= 1.5% of pixels (tolerates marquees);
+3. hard cap 8 s (`SETTLE_MAX_MS`), also bounded by the job deadline minus 5 s.
+
+Cost: static pages add ~1 s (500 ms network idle plus the still-frame window). Step `settle` shows
+in traces (`settle_ms`). `pngjs` is now a runtime dependency of the worker. Known limits: a loader
+that is not a full-viewport high-z overlay and pauses longer than ~450 ms can still be captured;
+`delay` remains the escape hatch. Tests: `capture/features.test.ts` (`wait_until_stable`).
