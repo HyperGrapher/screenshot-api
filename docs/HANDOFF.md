@@ -2,6 +2,8 @@
 
 Last updated: 2026-12-07. Read this, then `CLAUDE.md` and the relevant `docs/PRD.md` section, before starting work.
 
+Full code review (2026-12-08): `docs/CODE_REVIEW.md` lists 74 tasks (1 Critical, 3 High) with fixes, tests and a batched implementation plan.
+
 ## Where things stand
 
 Phases 0–7 are done (see the per-phase sections below; later sections are newer). What remains is the deferred list under each phase and real-environment verification (Neon, R2, a live Grafana).
