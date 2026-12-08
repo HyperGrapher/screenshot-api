@@ -87,7 +87,10 @@ export const apiKeys = pgTable(
     revokedAt: timestamp('revoked_at', { withTimezone: true }),
     lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
   },
-  (t) => [uniqueIndex('api_keys_access_key_idx').on(t.accessKey)],
+  (t) => [
+    uniqueIndex('api_keys_access_key_idx').on(t.accessKey),
+    index('api_keys_user_idx').on(t.userId),
+  ],
 );
 
 export const plans = pgTable('plans', {
@@ -144,7 +147,11 @@ export const requests = pgTable(
     bytes: bigint('bytes', { mode: 'number' }),
     objectKey: text('object_key'),
   },
-  (t) => [index('requests_user_created_idx').on(t.userId, t.createdAt.desc())],
+  (t) => [
+    index('requests_user_created_idx').on(t.userId, t.createdAt.desc()),
+    // ON DELETE SET NULL on a key scans this table without it.
+    index('requests_api_key_idx').on(t.apiKeyId),
+  ],
 );
 
 export const jobs = pgTable(
@@ -164,31 +171,48 @@ export const jobs = pgTable(
     createdAt: createdAt(),
     finishedAt: timestamp('finished_at', { withTimezone: true }),
   },
-  (t) => [index('jobs_user_created_idx').on(t.userId, t.createdAt.desc())],
+  (t) => [
+    index('jobs_user_created_idx').on(t.userId, t.createdAt.desc()),
+    index('jobs_api_key_idx').on(t.apiKeyId),
+  ],
 );
 
-export const webhookDeliveries = pgTable('webhook_deliveries', {
-  id: uuid('id').primaryKey().defaultRandom(),
-  jobId: uuid('job_id')
-    .notNull()
-    .references(() => jobs.id, { onDelete: 'cascade' }),
-  attempt: integer('attempt').notNull(),
-  statusCode: integer('status_code'),
-  responseMs: integer('response_ms'),
-  error: text('error'),
-  createdAt: createdAt(),
-  nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }),
-});
+export const webhookDeliveries = pgTable(
+  'webhook_deliveries',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    jobId: uuid('job_id')
+      .notNull()
+      .references(() => jobs.id, { onDelete: 'cascade' }),
+    attempt: integer('attempt').notNull(),
+    statusCode: integer('status_code'),
+    responseMs: integer('response_ms'),
+    error: text('error'),
+    createdAt: createdAt(),
+    nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }),
+  },
+  (t) => [
+    // Latest attempt per job (jobs page, startup resume).
+    index('webhook_deliveries_job_attempt_idx').on(t.jobId, t.attempt.desc()),
+    index('webhook_deliveries_pending_idx')
+      .on(t.nextAttemptAt)
+      .where(sql`next_attempt_at is not null`),
+  ],
+);
 
-export const storageTargets = pgTable('storage_targets', {
-  id: uuid('id').primaryKey().defaultRandom(),
-  userId: text('user_id')
-    .notNull()
-    .references(() => user.id, { onDelete: 'cascade' }),
-  /** s3 | r2 */
-  kind: text('kind').notNull(),
-  endpoint: text('endpoint'),
-  bucket: text('bucket').notNull(),
-  region: text('region'),
-  credentialsEnc: text('credentials_enc').notNull(),
-});
+export const storageTargets = pgTable(
+  'storage_targets',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    /** s3 | r2 */
+    kind: text('kind').notNull(),
+    endpoint: text('endpoint'),
+    bucket: text('bucket').notNull(),
+    region: text('region'),
+    credentialsEnc: text('credentials_enc').notNull(),
+  },
+  (t) => [index('storage_targets_user_idx').on(t.userId)],
+);

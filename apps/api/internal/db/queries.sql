@@ -71,6 +71,8 @@ SELECT job_id, attempt, next_attempt_at
 FROM (
   SELECT DISTINCT ON (job_id) job_id, attempt, next_attempt_at
   FROM webhook_deliveries
+  -- retries end after about 2.6 h, so older rows never matter
+  WHERE created_at > now() - interval '1 day'
   ORDER BY job_id, attempt DESC
 ) latest
 WHERE next_attempt_at IS NOT NULL;
