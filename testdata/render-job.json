@@ -1,0 +1,33 @@
+{
+  "error": {
+    "error": {
+      "code": "render_timeout",
+      "message": "The render did not finish in time."
+    }
+  },
+  "job": {
+    "job_id": "job_1",
+    "user_id": "user_1",
+    "cache_key": "ck",
+    "object_key": "renders/user_1/ck.png",
+    "options": {
+      "format": "png",
+      "full_page": true,
+      "headers": {
+        "X-Test": "1"
+      },
+      "url": "https://example.com"
+    },
+    "ttl_seconds": 3600,
+    "deadline": "2030-01-02T03:04:05.123456789Z"
+  },
+  "result": {
+    "key": "renders/user_1/ck.png",
+    "size": 1234,
+    "mime": "image/png",
+    "timings": {
+      "navigate_ms": 120,
+      "total_ms": 900
+    }
+  }
+}

@@ -10,10 +10,15 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"syscall"
 )
 
 // ErrBusy means the worker is at capacity (HTTP 429) and the dispatcher should retry.
 var ErrBusy = errors.New("worker busy")
+
+// ErrConnectionLost means the worker accepted the request and then dropped the connection, which is
+// what a crashing worker looks like. A job that keeps doing that is not retried for ever.
+var ErrConnectionLost = errors.New("worker connection lost")
 
 // HTTPRenderer posts jobs to the worker's `POST /render` with a bearer token (Flycast in production).
 type HTTPRenderer struct {
@@ -44,7 +49,10 @@ func (r *HTTPRenderer) Render(ctx context.Context, job Job) (Result, error) {
 		if ctx.Err() != nil {
 			return Result{}, &RenderError{Code: "render_timeout", Message: "render deadline exceeded"}
 		}
-		return Result{}, fmt.Errorf("worker unreachable: %w", err) // retried until the deadline
+		if errors.Is(err, syscall.ECONNREFUSED) {
+			return Result{}, fmt.Errorf("worker unreachable: %w", err) // restarting: retried until the deadline
+		}
+		return Result{}, fmt.Errorf("%w: %w", ErrConnectionLost, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))

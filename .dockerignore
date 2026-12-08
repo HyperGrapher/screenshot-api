@@ -10,3 +10,14 @@ apps/worker/golden/__diff__
 apps/api/tmp
 **/tmp
 docs
+**/.venv
+**/.turbo
+**/.pytest_cache
+**/.ruff_cache
+apps/web
+apps/api
+sdks
+packages/ui
+packages/mcp
+packages/sdk-node
+packages/db

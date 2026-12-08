@@ -35,8 +35,28 @@ async function cdpCapture(
   }
 }
 
-/** The page's full height, capped at the 16,384 px limit. */
-async function fullPageClip(page: Page, width: number): Promise<Clip> {
+/** Largest side of a captured image in device pixels (WebP cannot encode 16,384). */
+const maxDeviceSide = (format: RenderOptions['format']) => (format === 'webp' ? 16_383 : 16_384);
+/** Pixel budget for one capture, to keep a 3840 px wide high-DPI full page from exhausting memory. */
+const MAX_DEVICE_AREA = 268_000_000;
+
+/**
+ * Cap a capture's CSS height so the image fits the encoder (per side) and the pixel budget, at the
+ * requested device scale. LIMITS.maxFullPageHeight stays the product limit in CSS pixels.
+ */
+export function capHeight(
+  height: number,
+  width: number,
+  o: Pick<RenderOptions, 'format' | 'device_scale_factor'>,
+): number {
+  const dsf = o.device_scale_factor;
+  const bySide = Math.floor(maxDeviceSide(o.format) / dsf);
+  const byArea = Math.floor(MAX_DEVICE_AREA / (width * dsf * dsf));
+  return Math.max(1, Math.min(Math.ceil(height), LIMITS.maxFullPageHeight, bySide, byArea));
+}
+
+/** The page's full height, capped (see `capHeight`). */
+async function fullPageClip(page: Page, o: RenderOptions): Promise<Clip> {
   // String expression: this package has no DOM lib, and the code runs in the page anyway.
   const height = await page.evaluate<number>(
     'Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0)',
@@ -44,8 +64,8 @@ async function fullPageClip(page: Page, width: number): Promise<Clip> {
   return {
     x: 0,
     y: 0,
-    width,
-    height: Math.max(1, Math.min(Math.ceil(height), LIMITS.maxFullPageHeight)),
+    width: o.viewport_width,
+    height: capHeight(height, o.viewport_width, o),
   };
 }
 
@@ -72,38 +92,40 @@ export async function elementShot(
   o: RenderOptions,
 ): Promise<Buffer> {
   const element = page.locator(selector).first();
-  try {
-    await element.scrollIntoViewIfNeeded({ timeout: 5_000 });
-    if (o.format === 'png') return await element.screenshot({ type: 'png', timeout: 10_000 });
-    if (o.format === 'jpeg') {
-      return await element.screenshot({ type: 'jpeg', quality: o.image_quality, timeout: 10_000 });
-    }
-    const box = await element.evaluate(
-      (el) => {
-        const r = (el as unknown as { getBoundingClientRect(): Clip }).getBoundingClientRect();
-        const w = globalThis as unknown as { scrollX: number; scrollY: number };
-        return { x: r.x + w.scrollX, y: r.y + w.scrollY, width: r.width, height: r.height };
-      },
-      undefined,
-      { timeout: 5_000 },
-    );
-    if (box.width < 1 || box.height < 1) throw new Error('empty element');
-    return await cdpCapture(
-      context,
-      page,
-      'webp',
-      o.image_quality,
-      o.device_scale_factor,
-      box,
-      true,
-    );
-  } catch (cause) {
-    throw new RenderError(
+  const notCapturable = () =>
+    new RenderError(
       'selector_not_found',
       'The element could not be captured (missing, hidden or empty).',
-      { cause },
+    );
+  // Only a missing, hidden or empty element is "not found"; a timeout or a crash while capturing
+  // is reported as what it is.
+  if ((await element.count()) === 0 || !(await element.isVisible())) throw notCapturable();
+  await element.scrollIntoViewIfNeeded({ timeout: 5_000 });
+  const box = await element.evaluate(
+    (el) => {
+      const r = (el as unknown as { getBoundingClientRect(): Clip }).getBoundingClientRect();
+      const w = globalThis as unknown as { scrollX: number; scrollY: number };
+      return { x: r.x + w.scrollX, y: r.y + w.scrollY, width: r.width, height: r.height };
+    },
+    undefined,
+    { timeout: 5_000 },
+  );
+  if (box.width < 1 || box.height < 1) throw notCapturable();
+  const height = capHeight(box.height, box.width, o);
+  // Playwright's element screenshot cannot clamp or emit WebP: use the protocol whenever either matters.
+  if (o.format === 'webp' || height < Math.ceil(box.height)) {
+    return cdpCapture(
+      context,
+      page,
+      o.format === 'jpeg' ? 'jpeg' : o.format === 'png' ? 'png' : 'webp',
+      o.image_quality,
+      o.device_scale_factor,
+      { ...box, height },
+      true,
     );
   }
+  if (o.format === 'png') return element.screenshot({ type: 'png', timeout: 10_000 });
+  return element.screenshot({ type: 'jpeg', quality: o.image_quality, timeout: 10_000 });
 }
 
 export async function pageShot(
@@ -112,7 +134,7 @@ export async function pageShot(
   o: RenderOptions,
 ): Promise<Buffer> {
   if (o.full_page) {
-    const clip = await fullPageClip(page, o.viewport_width);
+    const clip = await fullPageClip(page, o);
     return cdpCapture(
       context,
       page,

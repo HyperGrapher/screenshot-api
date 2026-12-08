@@ -86,10 +86,12 @@ func run(logger *slog.Logger) error {
 		if err != nil {
 			return auth.Key{}, err
 		}
+		// The stored period is only an anchor: derive the one that contains now.
+		periodStart, periodEnd := auth.CurrentPeriod(plan.PeriodStart.Time, plan.PeriodEnd.Time, time.Now())
 		return auth.Key{ID: id, UserID: userID, SecretEnc: secretEnc, Secret: secret,
 			Plan: auth.Plan{
 				RatePerMinute: int(plan.RatePerMinute), MonthlyQuota: int(plan.MonthlyQuota), MaxConcurrency: int(plan.MaxConcurrency),
-				PeriodStart: plan.PeriodStart.Time, PeriodEnd: plan.PeriodEnd.Time,
+				PeriodStart: periodStart, PeriodEnd: periodEnd,
 			}}, nil
 	}
 	keys := auth.NewKeyCache(func(ctx context.Context, accessKey string) (auth.Key, error) {
@@ -117,13 +119,18 @@ func run(logger *slog.Logger) error {
 		return assemble(ctx, row.ID.String(), row.UserID, row.SecretKeyEnc)
 	}
 
+	// The batchers outlive the signal context: async jobs and webhooks keep recording usage and
+	// request rows while the server drains, and only after that does the final flush happen.
+	batchCtx, stopBatchers := context.WithCancel(context.Background())
+	defer stopBatchers()
 	reqs := reqlog.New(reqlog.PGSink{Q: queries}, 200)
 	reqsDone := make(chan struct{})
-	go func() { reqs.Run(ctx, cfg.UsageFlushInterval); close(reqsDone) }()
+	go func() { reqs.Run(batchCtx, cfg.UsageFlushInterval); close(reqsDone) }()
 
 	lim := limits.New(limits.PGStore{Q: queries})
+	lim.ReloadAfter = cfg.UsageReloadInterval
 	flushed := make(chan struct{})
-	go func() { lim.Run(ctx, cfg.UsageFlushInterval); close(flushed) }()
+	go func() { lim.Run(batchCtx, cfg.UsageFlushInterval); close(flushed) }()
 
 	store, err := storage.New(storage.Config{
 		Endpoint: cfg.R2Endpoint, AccessKey: cfg.R2AccessKeyID, Secret: cfg.R2Secret,
@@ -145,6 +152,7 @@ func run(logger *slog.Logger) error {
 	defer queue.Close()
 
 	hooks := webhook.New(webhook.PGLog{Q: queries}, cfg.OutboundAllowPrivate)
+	hooks.Lifecycle = ctx
 	hooks.Presign = func(ctx context.Context, key string) (string, time.Time, error) {
 		u, err := store.Presign(ctx, key, cfg.PresignTTL)
 		return u, time.Now().Add(cfg.PresignTTL), err
@@ -205,8 +213,15 @@ func run(logger *slog.Logger) error {
 	case <-waited:
 	case <-shutdownCtx.Done():
 	}
-	hooks.Drain()
-	<-flushed // final usage flush
+	// Webhook retry sleeps already ended with ctx; bound the wait for attempts still on the wire.
+	drained := make(chan struct{})
+	go func() { hooks.Drain(); close(drained) }()
+	select {
+	case <-drained:
+	case <-shutdownCtx.Done():
+	}
+	stopBatchers() // now that nothing else records, flush usage and request rows one last time
+	<-flushed
 	<-reqsDone
 	return err
 }

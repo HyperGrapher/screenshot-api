@@ -11,6 +11,7 @@ import { protectedProcedure, router } from '../trpc';
 const params = z
   .record(z.string().min(1).max(64), z.string().max(8192))
   .refine((p) => Object.keys(p).length <= 40, 'too many parameters');
+const MAX_BODY = 64 * 1024;
 const keyChoice = z.object({ keyId: z.string().uuid().optional() });
 
 async function pickKey(
@@ -44,6 +45,9 @@ export const playgroundRouter = router({
       const q = new URLSearchParams(input.params);
       q.delete('access_key');
       q.delete('signature');
+      // Always JSON: the browser gets a presigned URL instead of the bytes (Vercel caps a function
+      // response at 4.5 MB, and renders are served through presigned URLs).
+      q.set('response_type', 'json');
       const started = Date.now();
       const res = await fetch(`${env.apiUrl}/v1/take?${q}`, {
         headers: { 'X-Access-Key': key.accessKey },
@@ -51,42 +55,44 @@ export const playgroundRouter = router({
       }).catch((e: unknown) => {
         throw new TRPCError({
           code: 'BAD_GATEWAY',
-          message: `Could not reach the API at ${env.apiUrl}: ${e instanceof Error ? e.message : e}`,
+          message: `Could not reach the API: ${e instanceof Error ? e.message : e}`,
         });
       });
       const elapsedMs = Date.now() - started;
+      const text = (await res.text()).slice(0, MAX_BODY);
+      let json: Record<string, unknown> | null = null;
+      try {
+        const parsed: unknown = JSON.parse(text);
+        if (parsed && typeof parsed === 'object') json = parsed as Record<string, unknown>;
+      } catch {
+        // not JSON: report a short excerpt below
+      }
       const meta = {
         status: res.status,
         elapsedMs,
         requestId: res.headers.get('x-request-id'),
-        cache: res.headers.get('x-cache'),
       };
-      const type = res.headers.get('content-type') ?? '';
-      if (res.ok && !type.includes('json')) {
-        const buf = Buffer.from(await res.arrayBuffer());
+      if (res.ok && json && typeof json.url === 'string') {
         return {
           ...meta,
           ok: true as const,
-          contentType: type,
-          bytes: buf.length,
-          data: buf.toString('base64'),
-          json: null,
+          url: json.url,
+          expiresAt: typeof json.expires_at === 'string' ? json.expires_at : null,
+          contentType: typeof json.content_type === 'string' ? json.content_type : '',
+          bytes: typeof json.size === 'number' ? json.size : 0,
+          cache: json.cache_hit === true ? 'HIT' : 'MISS',
+          error: null,
         };
-      }
-      const text = await res.text();
-      let json: unknown = null;
-      try {
-        json = JSON.parse(text);
-      } catch {
-        json = { raw: text.slice(0, 500) };
       }
       return {
         ...meta,
-        ok: res.ok,
-        contentType: type,
-        bytes: text.length,
-        data: null,
-        json,
+        ok: false as const,
+        url: null,
+        expiresAt: null,
+        contentType: '',
+        bytes: 0,
+        cache: null,
+        error: json ?? { raw: text.slice(0, 500) },
       };
     }),
 

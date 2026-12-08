@@ -5,7 +5,8 @@
     "url": {
       "description": "Page to capture (http or https).",
       "type": "string",
-      "pattern": "^https?:\\/\\/"
+      "maxLength": 8192,
+      "pattern": "^https?:\\/\\/(?:\\[[0-9a-fA-F:.]+\\]|[^\\s/?#@[\\]:]+)(?::\\d{1,5})?(?:[/?#]\\S*)?$"
     },
     "html": {
       "description": "Inline HTML to render.",
@@ -115,6 +116,11 @@
       "minimum": 0,
       "maximum": 30
     },
+    "wait_until_stable": {
+      "default": true,
+      "description": "After load, wait for preloaders to disappear, client-rendered content to appear and the page to stop changing (bounded). false captures right after load.",
+      "type": "boolean"
+    },
     "wait_for_selector": {
       "type": "string",
       "minLength": 1,
@@ -142,7 +148,7 @@
       "maxLength": 512
     },
     "headers": {
-      "description": "Extra request headers. Sent to every origin the page contacts.",
+      "description": "Extra request headers. Sent only to the target site (the url you asked for and its same-site redirects and subresources), never to third-party hosts the page loads. Ignored for html and markdown input.",
       "type": "object",
       "propertyNames": {
         "type": "string",
@@ -152,7 +158,8 @@
       "additionalProperties": {
         "type": "string",
         "maxLength": 4096
-      }
+      },
+      "maxProperties": 50
     },
     "cookies": {
       "maxItems": 50,
@@ -242,7 +249,7 @@
       "description": "Called with a signed POST when an async job finishes. Requires async=true.",
       "type": "string",
       "maxLength": 2048,
-      "pattern": "^https?:\\/\\/"
+      "pattern": "^https?:\\/\\/(?:\\[[0-9a-fA-F:.]+\\]|[^\\s/?#@[\\]:]+)(?::\\d{1,5})?(?:[/?#]\\S*)?$"
     },
     "storage": {
       "description": "ID of one of your storage targets (S3 or R2). The render is also copied there.",

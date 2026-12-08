@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	neturl "net/url"
 	"time"
 
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/async"
@@ -24,6 +25,7 @@ var failureMessages = map[string]string{
 	"render_timeout":           "The render did not finish in time.",
 	"storage_upload_failed":    "The render could not be copied to your storage target.",
 	"render_capacity_exceeded": "No render capacity was available in time.",
+	"quota_exceeded":           "The monthly render quota was used up before the job started.",
 }
 
 // accept stores the job, answers 202 and renders in the background. Quota and rate limit were
@@ -33,10 +35,20 @@ func (s *server) accept(w http.ResponseWriter, reqID string, key auth.Key, opts 
 		writeError(w, reqID, "internal_error", "Async jobs are not available.", nil)
 		return
 	}
+	release := func() {}
+	if s.Limits != nil {
+		r, ok := s.Limits.QueueAsync(key.UserID, key.Plan)
+		if !ok {
+			writeErrorAfter(w, reqID, "rate_limited", "Too many async jobs are queued. Wait for some to finish.", nil, 5*time.Second)
+			return
+		}
+		release = r
+	}
 	job, err := s.Async.Create(context.Background(), async.Job{
 		UserID: key.UserID, APIKeyID: key.ID, Options: opts, WebhookURL: opts.String("webhook_url"),
 	})
 	if err != nil {
+		release()
 		log.Error("create job", "err", err)
 		writeError(w, reqID, "internal_error", "Could not create the job.", nil)
 		return
@@ -45,6 +57,7 @@ func (s *server) accept(w http.ResponseWriter, reqID string, key auth.Key, opts 
 	s.bg.Add(1)
 	go func() {
 		defer s.bg.Done()
+		defer release()
 		s.runAsync(job, key)
 	}()
 	w.Header().Set("X-Request-Id", reqID)
@@ -68,6 +81,12 @@ func (s *server) runAsync(job async.Job, key auth.Key) {
 			return
 		}
 		defer release()
+		// The quota was checked when the job was accepted, but it may have waited for a slot while
+		// other renders used it up.
+		if left, err := s.Limits.QuotaLeft(ctx, key.UserID, key.Plan); err == nil && !left {
+			s.finishAsync(ctx, job, key, "", "quota_exceeded", limits.Failure)
+			return
+		}
 	}
 	if err := s.Async.Update(ctx, job.ID, async.Running, "", ""); err != nil {
 		log.Warn("mark running", "err", err)
@@ -130,6 +149,10 @@ func (s *server) finishAsync(ctx context.Context, job async.Job, key auth.Key, r
 	if err := s.Async.Update(context.WithoutCancel(ctx), job.ID, status, resultKey, code); err != nil {
 		slog.Error("store job outcome", "err", err, "job_id", job.ID)
 	}
+	// The stored options may hold headers, cookies, scripts and URL secrets: keep only what GET /v1/jobs needs.
+	if err := s.Async.Scrub(context.WithoutCancel(ctx), job.ID, scrubbedOptions(options.Options(job.Options))); err != nil {
+		slog.Error("scrub job options", "err", err, "job_id", job.ID)
+	}
 	slog.Info("job finished", "job_id", job.ID, "status", status, "error_code", code)
 	if job.WebhookURL != "" && s.Webhooks != nil {
 		job.Status, job.ResultKey, job.ErrorCode, job.FinishedAt = status, resultKey, code, s.Now()
@@ -137,11 +160,29 @@ func (s *server) finishAsync(ctx context.Context, job async.Job, key auth.Key, r
 	}
 }
 
+// scrubbedOptions is what a finished job keeps: the storage target, format, the host of the URL and the
+// cache key (so GET /v1/jobs can still name the stored object).
+func scrubbedOptions(opts options.Options) map[string]any {
+	keep := map[string]any{}
+	for _, k := range []string{"storage", "storage_path", "format", "_cache_key"} {
+		if v, ok := opts[k]; ok {
+			keep[k] = v
+		}
+	}
+	if ck, err := opts.CacheKey(); err == nil {
+		keep["_cache_key"] = ck
+	}
+	if u, err := neturl.Parse(opts.String("url")); err == nil && u.Host != "" {
+		keep["url"] = u.Scheme + "://" + u.Host
+	}
+	return keep
+}
+
 // getJob handles GET /v1/jobs/{id}.
 func (s *server) getJob(w http.ResponseWriter, r *http.Request) {
 	reqID := newRequestID()
 	log := slog.With("request_id", reqID)
-	key, ok := s.authenticate(w, r, reqID, log)
+	key, ok := s.authenticate(w, r, reqID, log, authHeaderOnly)
 	if !ok {
 		return
 	}
@@ -183,7 +224,11 @@ func (s *server) getJob(w http.ResponseWriter, r *http.Request) {
 			"url": url, "expires_at": s.Now().Add(s.PresignTTL).UTC().Format(time.RFC3339),
 		}
 		if target, err := s.lookupTarget(r.Context(), key, options.Options(job.Options)); err == nil && target != nil {
-			if ck, err := options.Options(job.Options).CacheKey(); err == nil {
+			ck, err := options.Options(job.Options).CacheKey()
+			if v, ok := job.Options["_cache_key"].(string); ok {
+				ck, err = v, nil
+			}
+			if err == nil {
 				body["stored"] = stored{Bucket: target.Bucket, Key: targetKey(options.Options(job.Options), ck)}.json()
 			}
 		}
@@ -203,6 +248,20 @@ func (a *API) Resume(ctx context.Context) {
 	s := a.s
 	if s.Async == nil || s.KeyByID == nil {
 		return
+	}
+	// Jobs left unfinished for over an hour will never resume: fail them and tell their webhooks.
+	if stale, err := s.Async.FailStale(ctx); err != nil {
+		slog.Error("fail stale jobs", "err", err)
+	} else {
+		for _, job := range stale {
+			slog.Warn("failing stale job", "job_id", job.ID)
+			if job.WebhookURL == "" || s.Webhooks == nil || s.KeyByID == nil {
+				continue
+			}
+			if key, err := s.KeyByID(ctx, job.APIKeyID); err == nil {
+				s.Webhooks.Notify(job, key.Secret)
+			}
+		}
 	}
 	pending, err := s.Async.Unfinished(ctx)
 	if err != nil {
@@ -232,7 +291,7 @@ func (a *API) Wait() { a.s.bg.Wait() }
 func (s *server) getUsage(w http.ResponseWriter, r *http.Request) {
 	reqID := newRequestID()
 	log := slog.With("request_id", reqID)
-	key, ok := s.authenticate(w, r, reqID, log)
+	key, ok := s.authenticate(w, r, reqID, log, authHeaderOnly)
 	if !ok {
 		return
 	}

@@ -11,13 +11,19 @@ import (
 )
 
 type fakeStore struct {
-	mu      sync.Mutex
-	base    int
-	added   []Usage
-	failAdd bool
+	mu       sync.Mutex
+	base     int
+	added    []Usage
+	failAdd  bool
+	failLoad bool
 }
 
 func (f *fakeStore) Load(context.Context, string, time.Time) (Usage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failLoad {
+		return Usage{}, errors.New("db down")
+	}
 	return Usage{Renders: f.base, CacheHits: 5, Failures: 2}, nil
 }
 func (f *fakeStore) Add(_ context.Context, u Usage) error {
@@ -146,5 +152,117 @@ func TestSnapshotAddsUnflushedUsageToThePersistedBase(t *testing.T) {
 	l.Flush(ctx) // flushing must not change the totals
 	if again, _ := l.Snapshot(ctx, "u", p); again.Renders != 9 || again.CacheHits != 7 || again.Failures != 3 {
 		t.Fatalf("after flush %+v", again)
+	}
+}
+
+func TestRunFlushesWhenItsOwnContextEnds(t *testing.T) {
+	st := &fakeStore{}
+	l := New(st)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { l.Run(ctx, time.Hour); close(done) }() // only shutdown can flush
+	p := auth.Plan{MonthlyQuota: 10, PeriodStart: period}
+	// Records made while the server drains (after SIGTERM, before the batcher's own context ends).
+	l.Record(context.Background(), "u", p, Render)
+	l.Record(context.Background(), "u", p, Render)
+	cancel()
+	<-done
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	total := 0
+	for _, u := range st.added {
+		total += u.Renders
+	}
+	if total != 2 {
+		t.Fatalf("flushed %d renders, want 2", total)
+	}
+}
+
+func TestCounterReloadsAfterExternalReset(t *testing.T) {
+	st := &fakeStore{base: 10}
+	l := New(st)
+	l.ReloadAfter = time.Minute
+	now := time.Unix(1_000_000, 0)
+	l.now = func() time.Time { return now }
+	ctx := context.Background()
+	p := auth.Plan{MonthlyQuota: 10, PeriodStart: period}
+
+	if ok, _ := l.QuotaLeft(ctx, "u", p); ok {
+		t.Fatal("10/10 starts exhausted")
+	}
+	// Someone resets the usage table while the API is running.
+	st.mu.Lock()
+	st.base = 0
+	st.mu.Unlock()
+	if ok, _ := l.QuotaLeft(ctx, "u", p); ok {
+		t.Fatal("before the reload interval the in-memory number is used")
+	}
+	now = now.Add(2 * time.Minute)
+	if ok, err := l.QuotaLeft(ctx, "u", p); err != nil || !ok {
+		t.Fatalf("after the reload interval the reset must be seen: %v %v", ok, err)
+	}
+	if u, _ := l.Snapshot(ctx, "u", p); u.Renders != 0 {
+		t.Fatalf("snapshot renders = %d, want 0", u.Renders)
+	}
+}
+
+func TestReloadWaitsForPendingIncrements(t *testing.T) {
+	st := &fakeStore{base: 3}
+	l := New(st)
+	l.ReloadAfter = time.Minute
+	now := time.Unix(1_000_000, 0)
+	l.now = func() time.Time { return now }
+	ctx := context.Background()
+	p := auth.Plan{MonthlyQuota: 100, PeriodStart: period}
+	l.Record(ctx, "u", p, Render) // not flushed yet
+	now = now.Add(2 * time.Minute)
+	if u, _ := l.Snapshot(ctx, "u", p); u.Renders != 4 {
+		t.Fatalf("an unflushed render must survive a reload, got %d", u.Renders)
+	}
+}
+
+func TestFailedLoadDoesNotDoubleCount(t *testing.T) {
+	st := &fakeStore{base: 0, failLoad: true}
+	l := New(st)
+	ctx := context.Background()
+	p := auth.Plan{MonthlyQuota: 100, PeriodStart: period}
+	for i := 0; i < 3; i++ {
+		l.Record(ctx, "u", p, Render)
+	}
+	l.Flush(ctx) // not loaded yet: must not write
+	st.mu.Lock()
+	wrote := len(st.added)
+	st.failLoad = false
+	st.mu.Unlock()
+	if wrote != 0 {
+		t.Fatalf("flush wrote %d batches for a user whose load failed", wrote)
+	}
+	if u, err := l.Snapshot(ctx, "u", p); err != nil || u.Renders != 3 {
+		t.Fatalf("snapshot after recovery = %+v %v, want 3 renders", u, err)
+	}
+	l.Flush(ctx)
+	total := 0
+	for _, u := range st.added {
+		total += u.Renders
+	}
+	if total != 3 {
+		t.Fatalf("persisted %d renders, want exactly 3", total)
+	}
+}
+
+func TestNewPeriodStartsAtZero(t *testing.T) {
+	st := &fakeStore{base: 0}
+	l := New(st)
+	ctx := context.Background()
+	p := auth.Plan{MonthlyQuota: 2, PeriodStart: period}
+	l.Record(ctx, "u", p, Render)
+	l.Record(ctx, "u", p, Render)
+	if ok, _ := l.QuotaLeft(ctx, "u", p); ok {
+		t.Fatal("quota should be used up")
+	}
+	next := p
+	next.PeriodStart = period.AddDate(0, 1, 0)
+	if ok, _ := l.QuotaLeft(ctx, "u", next); !ok {
+		t.Fatal("a new period must start with a fresh quota")
 	}
 }

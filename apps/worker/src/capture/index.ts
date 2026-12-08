@@ -8,6 +8,8 @@ import { renderMarkdown } from '../markdown';
 import { blockedCause, type Fetcher } from '../pinned-fetch';
 import { elementShot, MIME, pageShot, pdf } from './output';
 import { loadLazyContent, preparePage } from './page-control';
+import { settle } from './settle';
+import { hostOf, sameSite } from './site';
 
 export interface CaptureDeps {
   readonly guard: NetworkGuard;
@@ -17,6 +19,8 @@ export interface CaptureDeps {
   readonly blocker: PlaywrightBlocker | undefined;
   readonly log: (msg: string, extra?: Record<string, unknown>) => void;
   readonly selectorWaitMs?: number;
+  /** Upper bound for the "wait until the page looks finished" step (default 8 s). */
+  readonly settleMaxMs?: number;
 }
 
 const isTimeout = (e: unknown) => e instanceof Error && e.name === 'TimeoutError';
@@ -47,6 +51,8 @@ interface CaptureState {
   unresolved: boolean;
   /** Set by the guard route when the main document answered with an allowed redirect. */
   redirectTo?: string;
+  /** Host the customer asked for; follows same-site main-document redirects. Custom headers go here only. */
+  targetHost?: string;
 }
 
 /**
@@ -135,6 +141,12 @@ function toFulfillHeaders(headers: Array<[string, string]>): Record<string, stri
   return out;
 }
 
+/** Default cap for the settle step, and what is kept back for capture and upload. */
+const SETTLE_MAX_MS = 8_000;
+const SETTLE_RESERVE_MS = 5_000;
+/** loadLazyContent never scrolls for longer than this; a smaller remaining budget cuts it short. */
+const LAZY_LOAD_MAX_MS = 6_000;
+
 /** PRD: every redirect hop is re-checked by the guard, and chains are capped. */
 const MAX_REDIRECTS = 10;
 
@@ -148,10 +160,19 @@ export async function capture(
   const remainingMs = () => Math.max(0, deadline - Date.now());
   const timings: Record<string, number> = {};
   const page = await context.newPage();
-  const state: CaptureState = { unresolved: false };
+  const state: CaptureState = { unresolved: false, targetHost: o.url ? hostOf(o.url) : undefined };
+
+  /** Playwright throws for a popup's first request ("Frame ... is not available"). */
+  const isMainDocument = (request: Request): boolean => {
+    try {
+      return request.isNavigationRequest() && request.frame() === page.mainFrame();
+    } catch {
+      return false;
+    }
+  };
 
   const abortRoute = (request: Request, verdict: Extract<Verdict, { ok: false }>, r: Route) => {
-    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+    if (isMainDocument(request)) {
       if (verdict.kind === 'blocked') state.blocked = verdict.reason;
       else state.unresolved = true;
     }
@@ -165,15 +186,25 @@ export async function capture(
    * only then hand the browser a final response. The main document is the one exception: it is
    * aborted at a redirect and `gotoFollowingRedirects` navigates to the checked target.
    */
-  const enforce = async (route: Route) => {
+  const enforceRoute = async (route: Route) => {
     const request = route.request();
     const verdict = await deps.guard.check(request.url());
     if (!verdict.ok) return abortRoute(request, verdict, route);
     if (!/^https?:/i.test(request.url())) return route.fallback();
 
-    const isMainDocument = request.isNavigationRequest() && request.frame() === page.mainFrame();
-    if (deps.blocker && !isMainDocument) {
-      const { redirect, match } = deps.blocker.match(fromPlaywrightDetails(request));
+    const mainDocument = isMainDocument(request);
+    if (deps.blocker && !mainDocument) {
+      // The matcher reads the request's frame, which throws for popups: fail open, the guard above
+      // has already vetted the destination.
+      let ruling: { redirect?: { body: string; contentType: string }; match: boolean } = {
+        match: false,
+      };
+      try {
+        ruling = deps.blocker.match(fromPlaywrightDetails(request));
+      } catch (e) {
+        deps.log('blocker failed', { err: String(e) });
+      }
+      const { redirect, match } = ruling;
       if (redirect !== undefined) {
         const base64 = redirect.contentType.endsWith(';base64');
         return route.fulfill({
@@ -204,8 +235,11 @@ export async function capture(
         const target = new URL(location, url).toString();
         const next = await deps.guard.check(target);
         if (!next.ok) return abortRoute(request, next, route);
-        if (isMainDocument) {
+        if (mainDocument) {
           state.redirectTo = target;
+          // A redirect within the same site is still "the target"; one to another site is not.
+          const next = hostOf(target);
+          if (state.targetHost && next && sameSite(state.targetHost, next)) state.targetHost = next;
           return route.abort('aborted');
         }
         if (hop >= MAX_REDIRECTS) return route.abort('failed');
@@ -220,16 +254,38 @@ export async function capture(
     }
   };
 
+  /** No error may escape into Playwright's dispatcher: an unhandled one kills the whole process. */
+  const enforce = async (route: Route) => {
+    try {
+      await enforceRoute(route);
+    } catch (e) {
+      deps.log('guard route failed', { err: String(e) });
+      await route.abort('failed').catch(() => {});
+    }
+  };
+
   /** What the browser would have sent: its own headers, the context's cookies, extra headers and UA. */
   const outgoingHeaders = async (
     request: Request,
     url: string,
   ): Promise<Record<string, string>> => {
+    const isNavigation = isMainDocument(request);
     const h: Record<string, string> = {};
     for (const [k, v] of Object.entries(request.headers())) if (!HOP_BY_HOP.has(k)) h[k] = v;
-    for (const [k, v] of Object.entries(o.headers ?? {})) h[k.toLowerCase()] = v;
+    const host = hostOf(url);
+    // Custom headers (Authorization, API tokens) belong to the site that was asked for, not to the
+    // ad, analytics and CDN hosts its pages load.
+    if (state.targetHost && host && sameSite(state.targetHost, host)) {
+      for (const [k, v] of Object.entries(o.headers ?? {})) h[k.toLowerCase()] = v;
+    }
     if (o.user_agent) h['user-agent'] = o.user_agent;
-    const cookies = await context.cookies(url);
+    // Cookies are stored per site, but a browser does not send SameSite=Strict/Lax cookies on
+    // cross-site subresource requests; neither do we.
+    const top = hostOf(page.url()) ?? state.targetHost;
+    const crossSite = !isNavigation && !!top && !!host && !sameSite(top, host);
+    const cookies = (await context.cookies(url)).filter(
+      (c) => !(crossSite && (c.sameSite === 'Strict' || c.sameSite === 'Lax')),
+    );
     if (cookies.length > 0) h.cookie = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
     return h;
   };
@@ -238,7 +294,11 @@ export async function capture(
   // it sees every request first; the context-level guard covers popups until they are wired up.
   // This applies to html/markdown input too: injected markup can fetch internal addresses.
   await context.route('**/*', enforce);
-  context.on('page', (p) => void p.route('**/*', enforce));
+  // Popups are never captured. Close them; until they are gone their requests still pass the
+  // context-level guard above.
+  context.on('page', (p) => {
+    if (p !== page) void p.close().catch(() => {});
+  });
   if (deps.blocker) await deps.blocker.enableBlockingInPage(page);
   await page.route('**/*', enforce);
 
@@ -255,10 +315,32 @@ export async function capture(
       log: deps.log,
       selectorWaitMs: deps.selectorWaitMs,
     });
-    if (o.full_page && !o.selector && o.format !== 'pdf') {
-      await loadLazyContent(page, LIMITS.maxFullPageHeight, remainingMs());
-    }
     timings.prepare_ms = Math.round(performance.now() - t);
+
+    let truncated = false;
+    if (o.wait_until_stable && o.format !== 'pdf') {
+      t = performance.now();
+      // Leave room for the capture and the upload.
+      const settleCap = deps.settleMaxMs ?? SETTLE_MAX_MS;
+      const settleMs = Math.min(settleCap, remainingMs() - SETTLE_RESERVE_MS);
+      const result = await settle(context, page, {
+        maxMs: settleMs,
+        checkShell: o.url !== undefined,
+        viewport: { width: o.viewport_width, height: o.viewport_height },
+      });
+      timings.settle_ms = Math.round(performance.now() - t);
+      deps.log('settle', { ...result });
+      // Only the caller's own budget made this render worse: a longer timeout would have settled.
+      if (settleMs < settleCap && result.reason !== 'stable') truncated = true;
+    }
+
+    t = performance.now();
+    if (o.full_page && !o.selector && o.format !== 'pdf') {
+      const budget = remainingMs();
+      if (budget < LAZY_LOAD_MAX_MS) truncated = true;
+      await loadLazyContent(page, LIMITS.maxFullPageHeight, budget);
+    }
+    timings.prepare_ms += Math.round(performance.now() - t);
 
     t = performance.now();
     let bytes: Buffer;
@@ -270,7 +352,7 @@ export async function capture(
     if (bytes.length > LIMITS.maxOutputBytes) {
       throw new RenderError('internal_error', 'The render exceeds the 25 MB output limit.');
     }
-    return { bytes, mime: MIME[o.format], timings };
+    return { bytes, mime: MIME[o.format], timings, ...(truncated ? { truncated } : {}) };
   } catch (cause) {
     if (cause instanceof RenderError) throw cause;
     if (isTimeout(cause))

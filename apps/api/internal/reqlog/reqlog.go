@@ -92,7 +92,9 @@ func (w *Writer) Run(ctx context.Context, interval time.Duration) {
 	for {
 		select {
 		case <-ctx.Done():
-			w.Flush(context.Background())
+			fctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			w.Flush(fctx)
+			cancel()
 			return
 		case <-t.C:
 			w.Flush(ctx)

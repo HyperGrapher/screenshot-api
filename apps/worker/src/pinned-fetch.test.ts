@@ -1,8 +1,9 @@
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { gzipSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { BlockedDestination, createGuard } from './guard';
-import { blockedCause, createFetcher } from './pinned-fetch';
+import { blockedCause, createFetcher, ResponseTooLarge } from './pinned-fetch';
 
 describe('pinned fetch', () => {
   let port = 0;
@@ -90,5 +91,72 @@ describe('pinned fetch', () => {
       { address: '93.184.216.34', family: 4 },
       { address: '2606:2800:220:1::1', family: 6 },
     ]);
+  });
+});
+
+describe('pinned fetch size limits', () => {
+  let port = 0;
+  const cap = 1_000_000;
+  const bomb = gzipSync(Buffer.alloc(20 * cap)); // ~20 KB on the wire, 20 MB decoded
+  const server = createServer((req, res) => {
+    if (req.url === '/exact') return void res.end(Buffer.alloc(cap));
+    if (req.url === '/declared') {
+      res.setHeader('content-length', String(cap + 1));
+      return void res.end(Buffer.alloc(cap + 1));
+    }
+    if (req.url === '/stream') {
+      // chunked, no content-length: only counting catches this one
+      res.write(Buffer.alloc(cap));
+      return void res.end(Buffer.alloc(1));
+    }
+    if (req.url === '/bomb') {
+      res.setHeader('content-encoding', 'gzip');
+      return void res.end(bomb);
+    }
+    res.end('ok');
+  });
+  beforeAll(
+    () =>
+      new Promise<void>((r) =>
+        server.listen(0, '127.0.0.1', () => {
+          port = (server.address() as AddressInfo).port;
+          r();
+        }),
+      ),
+  );
+  afterAll(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const pin = { resolvePinned: async () => [{ address: '127.0.0.1', family: 4 as const }] };
+  const get = (f: ReturnType<typeof createFetcher>, path: string) =>
+    f.fetch(`http://x.test:${port}${path}`, { method: 'GET', headers: {}, timeoutMs: 5000 });
+
+  it('accepts a body exactly at the cap', async () => {
+    const f = createFetcher(pin, { maxResponseBytes: cap });
+    expect((await get(f, '/exact')).body.length).toBe(cap);
+    await f.close();
+  });
+
+  it('refuses bodies over the cap, declared or streamed', async () => {
+    const f = createFetcher(pin, { maxResponseBytes: cap });
+    await expect(get(f, '/declared')).rejects.toBeInstanceOf(ResponseTooLarge);
+    await expect(get(f, '/stream')).rejects.toBeInstanceOf(ResponseTooLarge);
+    await f.close();
+  });
+
+  it('refuses a gzip bomb by its decoded size', async () => {
+    const f = createFetcher(pin, { maxResponseBytes: cap });
+    expect(bomb.length).toBeLessThan(cap / 10);
+    await expect(get(f, '/bomb')).rejects.toBeInstanceOf(ResponseTooLarge);
+    await f.close();
+  });
+
+  it('enforces a total budget across the responses of one job', async () => {
+    const f = createFetcher(pin, { maxResponseBytes: cap, maxJobBytes: cap + cap / 2 });
+    await get(f, '/exact');
+    await expect(get(f, '/exact')).rejects.toBeInstanceOf(ResponseTooLarge);
+    expect((await get(f, '/')).body.toString()).toBe('ok'); // small ones still fit
+    await f.close();
   });
 });

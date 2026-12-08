@@ -1,0 +1,85 @@
+{
+  "description": "Stored subscription period, now, and the current period both Go and TypeScript must derive. Whole calendar months in UTC, anchored on the stored start; day-of-month clamps to the month's length.",
+  "cases": [
+    {
+      "name": "inside the stored period",
+      "start": "2026-12-01T00:00:00Z",
+      "end": "2027-01-01T00:00:00Z",
+      "now": "2026-12-15T10:00:00Z",
+      "wantStart": "2026-12-01T00:00:00Z",
+      "wantEnd": "2027-01-01T00:00:00Z"
+    },
+    {
+      "name": "exactly at the start",
+      "start": "2026-12-01T00:00:00Z",
+      "end": "2027-01-01T00:00:00Z",
+      "now": "2026-12-01T00:00:00Z",
+      "wantStart": "2026-12-01T00:00:00Z",
+      "wantEnd": "2027-01-01T00:00:00Z"
+    },
+    {
+      "name": "exactly at the end rolls over",
+      "start": "2026-12-01T00:00:00Z",
+      "end": "2027-01-01T00:00:00Z",
+      "now": "2027-01-01T00:00:00Z",
+      "wantStart": "2027-01-01T00:00:00Z",
+      "wantEnd": "2027-02-01T00:00:00Z"
+    },
+    {
+      "name": "one month late",
+      "start": "2026-12-01T00:00:00Z",
+      "end": "2027-01-01T00:00:00Z",
+      "now": "2027-01-20T00:00:00Z",
+      "wantStart": "2027-01-01T00:00:00Z",
+      "wantEnd": "2027-02-01T00:00:00Z"
+    },
+    {
+      "name": "year rollover and several months late",
+      "start": "2026-11-01T00:00:00Z",
+      "end": "2026-12-01T00:00:00Z",
+      "now": "2027-03-31T23:59:59Z",
+      "wantStart": "2027-03-01T00:00:00Z",
+      "wantEnd": "2027-04-01T00:00:00Z"
+    },
+    {
+      "name": "month-end anchor clamps in a short month",
+      "start": "2026-01-31T00:00:00Z",
+      "end": "2026-02-28T00:00:00Z",
+      "now": "2026-02-28T12:00:00Z",
+      "wantStart": "2026-02-28T00:00:00Z",
+      "wantEnd": "2026-03-31T00:00:00Z"
+    },
+    {
+      "name": "month-end anchor returns to the 31st",
+      "start": "2026-01-31T00:00:00Z",
+      "end": "2026-02-28T00:00:00Z",
+      "now": "2026-04-05T00:00:00Z",
+      "wantStart": "2026-03-31T00:00:00Z",
+      "wantEnd": "2026-04-30T00:00:00Z"
+    },
+    {
+      "name": "leap year February",
+      "start": "2028-01-31T00:00:00Z",
+      "end": "2028-02-29T00:00:00Z",
+      "now": "2028-02-29T08:00:00Z",
+      "wantStart": "2028-02-29T00:00:00Z",
+      "wantEnd": "2028-03-31T00:00:00Z"
+    },
+    {
+      "name": "now before the stored start keeps the stored period",
+      "start": "2026-12-01T00:00:00Z",
+      "end": "2027-01-01T00:00:00Z",
+      "now": "2026-11-01T00:00:00Z",
+      "wantStart": "2026-12-01T00:00:00Z",
+      "wantEnd": "2027-01-01T00:00:00Z"
+    },
+    {
+      "name": "mid-month anchor with time of day",
+      "start": "2026-06-15T09:30:00Z",
+      "end": "2026-07-15T09:30:00Z",
+      "now": "2026-09-01T00:00:00Z",
+      "wantStart": "2026-08-15T09:30:00Z",
+      "wantEnd": "2026-09-15T09:30:00Z"
+    }
+  ]
+}

@@ -9,26 +9,18 @@ import { Switch } from '@repo/ui/components/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@repo/ui/components/tabs';
 import { Textarea } from '@repo/ui/components/textarea';
 import { useMutation } from '@tanstack/react-query';
+import type { inferRouterOutputs } from '@trpc/server';
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { fmtBytes } from '@/lib/format';
-import { toParams, usePlayground } from '@/lib/playground-store';
+import { isOn, toggleValue, toParams, usePlayground } from '@/lib/playground-store';
 import { curlSnippet, nodeSnippet, pythonSnippet } from '@/lib/snippets';
 import { useTRPC } from '@/lib/trpc';
+import type { AppRouter } from '@/server/routers/_app';
 
 const sel = 'border-input bg-background h-8 w-full rounded-md border px-2 text-sm';
 
-type Result = {
-  ok: boolean;
-  status: number;
-  elapsedMs: number;
-  cache: string | null;
-  requestId: string | null;
-  contentType: string;
-  bytes: number;
-  data: string | null;
-  json?: unknown;
-};
+type Result = inferRouterOutputs<AppRouter>['playground']['render'];
 
 function Preview({ r }: { r: Result | undefined }) {
   if (!r) return <p className="text-muted-foreground text-sm">Nothing rendered yet.</p>;
@@ -37,28 +29,29 @@ function Preview({ r }: { r: Result | undefined }) {
       <div className="flex flex-wrap items-center gap-2 text-xs">
         <Badge variant={r.ok ? 'secondary' : 'destructive'}>{r.status}</Badge>
         <span className="tabular-nums">{r.elapsedMs} ms</span>
-        <span>{fmtBytes(r.bytes)}</span>
+        {r.ok && <span>{fmtBytes(r.bytes)}</span>}
         {r.cache && <Badge variant="outline">cache {r.cache}</Badge>}
         {r.requestId && <span className="text-muted-foreground font-mono">{r.requestId}</span>}
       </div>
-      {r.data && r.contentType.startsWith('image/') && (
-        // biome-ignore lint/performance/noImgElement: data URL preview
+      {r.url && r.contentType.startsWith('image/') && (
+        // biome-ignore lint/performance/noImgElement: presigned URL preview
         <img
-          src={`data:${r.contentType};base64,${r.data}`}
+          src={r.url}
           alt="Rendered screenshot"
           className="max-h-[70vh] w-full rounded-md border object-contain object-top"
         />
       )}
-      {r.data && r.contentType === 'application/pdf' && (
-        <iframe
-          title="PDF preview"
-          src={`data:application/pdf;base64,${r.data}`}
-          className="h-[70vh] w-full rounded-md border"
-        />
+      {r.url && r.contentType === 'application/pdf' && (
+        <iframe title="PDF preview" src={r.url} className="h-[70vh] w-full rounded-md border" />
       )}
-      {r.json != null && (
+      {r.url && (
+        <a href={r.url} target="_blank" rel="noreferrer" className="text-xs underline">
+          Open the render
+        </a>
+      )}
+      {r.error != null && (
         <pre className="bg-muted max-h-96 overflow-auto rounded-md p-3 text-xs">
-          {JSON.stringify(r.json, null, 2)}
+          {JSON.stringify(r.error, null, 2)}
         </pre>
       )}
     </div>
@@ -117,8 +110,12 @@ export function PlaygroundView({ apiUrl }: { apiUrl: string }) {
       <Label htmlFor={`pg-${key}`}>{label}</Label>
       <Switch
         id={`pg-${key}`}
-        checked={values[key] === 'true'}
-        onCheckedChange={(on) => (on ? set(key, 'true') : unset(key))}
+        checked={isOn(values, key)}
+        onCheckedChange={(on) => {
+          const v = toggleValue(key, on);
+          if (v === null) unset(key);
+          else set(key, v);
+        }}
       />
     </div>
   );

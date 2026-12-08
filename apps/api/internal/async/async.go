@@ -46,6 +46,10 @@ type Store interface {
 	Get(ctx context.Context, id, userID string) (Job, error)
 	// Unfinished lists queued/running jobs so they can be resumed after a restart.
 	Unfinished(ctx context.Context) ([]Job, error)
+	// Scrub replaces a finished job's options with the given minimal subset.
+	Scrub(ctx context.Context, id string, keep map[string]any) error
+	// FailStale marks jobs left queued/running for over an hour as failed and returns them.
+	FailStale(ctx context.Context) ([]Job, error)
 }
 
 // PGStore is the Postgres implementation.
@@ -114,6 +118,32 @@ func (s PGStore) Get(ctx context.Context, id, userID string) (Job, error) {
 // Unfinished implements Store.
 func (s PGStore) Unfinished(ctx context.Context) ([]Job, error) {
 	rows, err := s.Q.ListUnfinishedJobs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Job, 0, len(rows))
+	for _, r := range rows {
+		j, err := JobFromRow(r.ID, r.UserID, r.ApiKeyID, r.Status, r.Options, r.ResultKey, r.ErrorCode, r.WebhookUrl, r.CreatedAt, r.FinishedAt)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, j)
+	}
+	return out, nil
+}
+
+// Scrub implements Store.
+func (s PGStore) Scrub(ctx context.Context, id string, keep map[string]any) error {
+	raw, err := json.Marshal(keep)
+	if err != nil {
+		return err
+	}
+	return s.Q.ScrubJobOptions(ctx, db.ScrubJobOptionsParams{ID: uuidOf(id), Column2: string(raw)})
+}
+
+// FailStale implements Store.
+func (s PGStore) FailStale(ctx context.Context) ([]Job, error) {
+	rows, err := s.Q.FailStaleJobs(ctx)
 	if err != nil {
 		return nil, err
 	}

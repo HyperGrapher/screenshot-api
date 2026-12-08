@@ -42,13 +42,18 @@ export type Cookie = z.infer<typeof Cookie>;
  * Render options. Values are JSON-typed: numbers are numbers and flags are booleans. GET query
  * strings go through `coerceQuery` first. Cross-field rules are in `CROSS_FIELD_RULES`.
  */
+/** http(s) URL with a plausible authority. Keep in step with the cases in testdata/option-cases.json. */
+const HTTP_URL = /^https?:\/\/(?:\[[0-9a-fA-F:.]+\]|[^\s/?#@[\]:]+)(?::\d{1,5})?(?:[/?#]\S*)?$/i;
+
 export const RenderOptionsObject = z
   .object({
     // --- input: exactly one of url | html | markdown ---
     url: z
       .url({ protocol: /^https?$/ })
-      // z.url's protocol check is not emitted to JSON Schema, so state it as a pattern too.
-      .regex(/^https?:\/\//i)
+      // z.url's checks are not emitted to JSON Schema, so state the shape as a pattern too (RE2-safe, so
+      // Go enforces the same thing): scheme, a host (name, IPv4 or bracketed IPv6) with optional port, no spaces.
+      .regex(HTTP_URL)
+      .max(8192)
       .optional()
       .describe('Page to capture (http or https).'),
     html: z.string().min(1).max(LIMITS.maxInputChars).optional().describe('Inline HTML to render.'),
@@ -88,6 +93,12 @@ export const RenderOptionsObject = z
     dark_mode: z.boolean().default(false),
     reduced_motion: z.boolean().default(false),
     delay: z.number().min(0).max(30).default(0).describe('Extra seconds to wait after load.'),
+    wait_until_stable: z
+      .boolean()
+      .default(true)
+      .describe(
+        'After load, wait for preloaders to disappear, client-rendered content to appear and the page to stop changing (bounded). false captures right after load.',
+      ),
     wait_for_selector: Selector.optional(),
     click_selector: Selector.optional().describe('Click this element before capture.'),
     styles: Inject.optional().describe('CSS injected into the page.'),
@@ -101,9 +112,13 @@ export const RenderOptionsObject = z
           .max(100),
         z.string().max(4096),
       )
+      // .refine is invisible to JSON Schema, so maxProperties states the same limit for Go.
       .refine((h) => Object.keys(h).length <= 50, 'at most 50 headers')
+      .meta({ maxProperties: 50 })
       .optional()
-      .describe('Extra request headers. Sent to every origin the page contacts.'),
+      .describe(
+        'Extra request headers. Sent only to the target site (the url you asked for and its same-site redirects and subresources), never to third-party hosts the page loads. Ignored for html and markdown input.',
+      ),
     cookies: z.array(Cookie).max(50).optional(),
 
     // --- delivery ---
@@ -133,7 +148,7 @@ export const RenderOptionsObject = z
       ),
     webhook_url: z
       .url({ protocol: /^https?$/ })
-      .regex(/^https?:\/\//i)
+      .regex(HTTP_URL)
       .max(2048)
       .optional()
       .describe('Called with a signed POST when an async job finishes. Requires async=true.'),
@@ -271,3 +286,6 @@ export function coerceQuery(
   }
   return out;
 }
+
+/** What the API assumes for an option that is left out, taken from the Zod defaults. */
+export const OPTION_DEFAULTS: Readonly<Record<string, unknown>> = RenderOptionsObject.parse({});

@@ -100,7 +100,7 @@ One render endpoint accepts GET (query string, signable for `<img>` tags) and PO
 
 | Method + path | Purpose |
 | --- | --- |
-| `GET /v1/take` | Render from query params; access key or signature required |
+| `GET /v1/take` | Render from query params; `X-Access-Key` header, or a signed URL |
 | `POST /v1/take` | Render from JSON body; `X-Access-Key` header |
 | `GET /v1/jobs/{id}` | Async job status and result URL |
 | `GET /v1/usage` | Current period usage and limits |
@@ -111,7 +111,8 @@ One render endpoint accepts GET (query string, signable for `<img>` tags) and PO
 **Authentication**
 
 - Each key pair = public `access_key` + private `secret_key`.
-- Header auth: `X-Access-Key: <access_key>`.
+- Header auth: `X-Access-Key: <access_key>`. This is the only way to authenticate `POST /v1/take`, `GET /v1/jobs/{id}` and `GET /v1/usage`; they reject a `signature` parameter (ADR 0009).
+- In the query string the `access_key` is public and authenticates only together with a valid `signature` (and `expires`, if present), on `GET /v1/take` only.
 - Signed GET: `signature = hex(HMAC_SHA256(secret_key, canonical_query))`. Canonical query = all params except `signature`, keys sorted, RFC 3986 encoding, `&`-joined. Optional `expires` (unix seconds) is included in the signature.
 - Shared `test-vectors.json` (inputs + expected canonical string + signature) runs in the Go, Node and Python test suites.
 
@@ -199,7 +200,7 @@ SSRF is the top risk: users choose the URL and the browser runs inside our netwo
 
 **SSRF guard (worker)**
 
-- Intercept all requests with Playwright `route('**/*')`; WebSockets and service workers disabled.
+- Intercept all requests with Playwright `route('**/*')`; service workers are blocked. WebSockets, prefetch and WebRTC never reach `route()`, so every context also sends its traffic through a per-job egress proxy that dials only guard-vetted addresses (ADR 0008).
 - Allow only `http:` and `https:` (plus `data:` and `blob:` for subresources). Block `file:`, `chrome:`, `view-source:`, `ftp:`.
 - Resolve the hostname and block if any resolved address is private, loopback, link-local, multicast or reserved: `10/8`, `172.16/12`, `192.168/16`, `127/8`, `169.254/16`, `100.64/10`, `0/8`, `::1`, `fc00::/7` (includes Fly's `fdaa::/16`), `fe80::/10`.
 - Pin the resolved IP for the request so a second DNS answer cannot rebind it.
@@ -359,7 +360,7 @@ The first working milestone is a vertical slice: a signed GET request returns a 
    - Done when: CI is green, both spikes are written up as ADRs.
 2. **Phase 1 — Vertical slice**
    - `packages/schema` (core options), Drizzle schema + seed, Go `GET /v1/take` with header auth, embedded NATS, worker with Chromium, R2 upload, binary response.
-   - Done when: `curl "$API/v1/take?url=https://example.com&access_key=…" > out.png` works locally and on Fly.
+   - Done when: `curl -H "X-Access-Key: …" "$API/v1/take?url=https://example.com" > out.png` works locally and on Fly.
 3. **Phase 2 — Clean capture and options**
    - Ghostery blocking, hide selectors, element capture, full page with lazy-load scrolling, dark mode, waits, CSS/JS injection, HTML and Markdown input, PDF.
    - Done when: a golden-image test set of 10 pages passes and cookie banners are gone on 5 known cookie-wall sites.

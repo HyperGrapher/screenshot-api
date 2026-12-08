@@ -2,6 +2,8 @@
 
 Last updated: 2026-12-07. Read this, then `CLAUDE.md` and the relevant `docs/PRD.md` section, before starting work.
 
+Full code review (2026-12-08): `docs/CODE_REVIEW.md` lists 74 tasks (1 Critical, 3 High) with fixes, tests and a batched implementation plan.
+
 ## Where things stand
 
 Phases 0–7 are done (see the per-phase sections below; later sections are newer). What remains is the deferred list under each phase and real-environment verification (Neon, R2, a live Grafana).
@@ -44,7 +46,7 @@ Branch `claude/laughing-thompson-n117ee` holds the Spike A and B commits on top 
 - [x] 3. `apps/api`: `GET /v1/take` end to end against fakes plus real Postgres/NATS.
   - `sqlc.yaml` reads `packages/db/migrations`; one query (`GetAPIKeyByAccessKey`), cached in memory (`KeyCache`, TTL `KEY_CACHE_TTL_SECONDS`, misses cached too, infra errors not).
   - `internal/options` validates against an embedded copy of `packages/schema/generated/render-options.schema.json` (refresh with `go generate ./internal/options ./internal/apierr` after `pnpm --filter @repo/schema build`; a test fails on drift). Query values are coerced by the schema's declared types.
-  - Cache key = sha256(engine + canonical JSON of non-default, visual options). `timeout` is excluded too (a longer budget can't change the image); this extends the PRD's exclusion list.
+  - Cache key = sha256(engine + canonical JSON of non-default, visual options). `timeout` is excluded too (a longer budget normally can't change the image; when a small budget cut settle or lazy-load short, the worker stores the object with `ttl=0` and the API never serves it from cache); this extends the PRD's exclusion list.
   - Object key `renders/{user_id}/{cache_key}.{png|jpg|webp}`; freshness uses the object's `LastModified` plus a `ttl` metadata value (seconds) that the worker should set, default `CACHE_TTL_SECONDS`.
   - `internal/jobs`: embedded JetStream (`RENDER_JOBS`, work-queue, in-process, no TCP port), dispatcher with `WORKER_CONCURRENCY` in flight, retries on 429/unreachable until the job deadline (busy at deadline → `render_capacity_exceeded`, otherwise `render_timeout`).
   - **Worker contract (step 4):** `POST /render`, `Authorization: Bearer $WORKER_TOKEN`, body `{job_id,user_id,cache_key,object_key,options,ttl_seconds,deadline}`. Success `200 {key,size,mime,timings?}`; busy `429`; failure `{error:{code,message}}` with a code from `packages/schema` (e.g. `422 blocked_destination`). The worker must upload to `object_key` with metadata `ttl`.
@@ -58,7 +60,7 @@ Branch `claude/laughing-thompson-n117ee` holds the Spike A and B commits on top 
   - `src/storage.ts` uploads with `@aws-sdk/client-s3` (path-style) and writes the `ttl` metadata the API's cache check reads. Worker env: `CHROME_PATH`, `WORKER_TOKEN`, `WORKER_PORT` (8081), `R2_*`.
   - Job contract lives in `packages/schema/src/job.ts` (`RenderJob`, `RenderResult`, `WorkerError`); the Go structs in `apps/api/internal/jobs` mirror it by hand.
 
-**Phase 1 locally: done.** Verified with real Postgres, embedded NATS, the real worker and Chromium, and `scripts/fake-s3.mjs` standing in for MinIO (this session could not pull container images or run downloaded servers): `curl "localhost:8080/v1/take?url=https://example.com&access_key=demo_access_key" > out.png` gives a 1280×800 PNG; a repeat is `X-Cache: HIT` and byte-identical; 4 concurrent identical requests produce one render; `169.254.169.254` and `localhost` are refused with `blocked_destination`.
+**Phase 1 locally: done.** Verified with real Postgres, embedded NATS, the real worker and Chromium, and `scripts/fake-s3.mjs` standing in for MinIO (this session could not pull container images or run downloaded servers): `curl -H "X-Access-Key: demo_access_key" "localhost:8080/v1/take?url=https://example.com" > out.png` gives a 1280×800 PNG; a repeat is `X-Cache: HIT` and byte-identical; 4 concurrent identical requests produce one render; `169.254.169.254` and `localhost` are refused with `blocked_destination`.
 
 To run it by hand (four terminals; MinIO via compose instead of the stub if Docker works for you):
 
@@ -90,7 +92,7 @@ Note `R2_BUCKET` in this cloud environment is `renders`, so keys come out as `re
 
 ## Phase 1 plan (kept for reference)
 
-Goal (PRD "Build phases"): `curl "$API/v1/take?url=https://example.com&access_key=…" > out.png` works locally, then on Fly.
+Goal (PRD "Build phases"): `curl -H "X-Access-Key: …" "$API/v1/take?url=https://example.com" > out.png` works locally, then on Fly.
 
 1. `packages/schema`: core render options in Zod and error codes; `build` emits JSON Schema (`z.toJSONSchema`) for Go.
 2. `packages/db`: Drizzle tables from PRD "Data model" (better-auth tables, `api_keys`, `plans`, `subscriptions`, `usage_counters`, `requests`, `jobs`), first migration, seed with a demo account and key.
@@ -236,4 +238,63 @@ Phase 4 is complete (done-criteria: 20 concurrent identical requests = 1 render;
 
 - **Obscura cancelled** (ADR 0007). Gone: the `engine` option, `option_not_supported_by_engine`, the engine in the cache key and metrics, `requests.engine` (migration `0002`: **run `pnpm --filter @repo/db migrate`**), the playground engine select (compare now means blocking on/off) and the Obscura spike. Earlier sections that mention Obscura are history.
 - **IP pinning done** (ADR 0005 update). The guard route fetches through `apps/worker/src/pinned-fetch.ts` (undici); the socket lookup calls `guard.resolvePinned` at connect time, so the connection only goes to vetted addresses. A rebinding resolver test and a "cookies set by responses survive" test were added. Verified against real HTTPS sites (example.com, Wikipedia, GitHub) and `169.254.169.254` is still refused.
-- Still open from the security list: WebSockets are not routed by Playwright's `route` (unchanged).
+- WebSockets, prefetch and WebRTC are covered by the per-job egress proxy (ADR 0008).
+
+
+## Waiting for the page to be ready (`wait_until_stable`)
+
+`load` fires on an empty shell for client-rendered sites and before preloaders finish, so a plain
+capture-after-load gave black screens (seen on a Vercel-hosted GSAP site with a 0 to 100 counter).
+The worker now runs `capture/settle.ts` after `prepare` unless `wait_until_stable=false`
+(default true; skipped for PDF):
+
+1. network idle (max 2 s) and fonts ready;
+2. loop until: no full-viewport fixed/absolute element with z-index >= 10 (preloader; ignored after 6 s,
+   so cookie walls do not hold a render), no empty client-rendered shell (url input only; ignored after 4 s),
+   and three consecutive low-resolution frames that differ by <= 1.5% of pixels (tolerates marquees);
+3. hard cap 8 s (`SETTLE_MAX_MS`), also bounded by the job deadline minus 5 s.
+
+Cost: static pages add ~1 s (500 ms network idle plus the still-frame window). Step `settle` shows
+in traces (`settle_ms`). `pngjs` is now a runtime dependency of the worker. Known limits: a loader
+that is not a full-viewport high-z overlay and pauses longer than ~450 ms can still be captured;
+`delay` remains the escape hatch. Tests: `capture/features.test.ts` (`wait_until_stable`).
+
+
+## Code review fixes (critical and high)
+
+From `docs/CODE_REVIEW.md`: WRK-001 (popups no longer crash the worker; the Go dispatcher stops
+re-sending a job after 3 dropped connections), WRK-003 (per-response and per-job download caps,
+`WORKER_MAX_RESPONSE_BYTES` / `WORKER_MAX_JOB_BYTES`), WRK-002 (egress proxy, ADR 0008).
+API-001 (ADR 0009): an `access_key` in the query string now authenticates only with a valid
+`signature`, only on `GET /v1/take`. POST, jobs and usage accept only `X-Access-Key`. Unsigned
+query-string keys no longer work (owner decision), so old `?access_key=` links stop working.
+
+## Quota and periods (API-006, 007, 008, 010)
+
+- The nightly demo reset is switched off (workflow_dispatch only). Subscription periods now roll over
+  by themselves: the API and the dashboard derive the current period from the stored one by whole UTC
+  calendar months (`auth.CurrentPeriod`, `packages/db/src/period.ts`, shared `testdata/period-cases.json`),
+  so the demo account's quota resets monthly without a job.
+- The API re-reads a user's persisted usage every `USAGE_RELOAD_SECONDS` (60) once it has flushed, so
+  an external change to `usage_counters` reaches the running process.
+- A user whose first usage load failed no longer has renders counted twice; async jobs re-check the
+  quota when they start and a user may have at most 4 x max_concurrency queued async jobs.
+- API-015 (cached renders at quota): decided that an account at its quota gets no cached renders, which
+  is the current behaviour, so nothing changed.
+
+## Medium review items: progress (stopped part-way at the owner's request)
+
+Done and pushed: WRK-004/006/007 (sandbox, drain, bounded uploads; ADR 0010, Dockerfile.worker hardened but **not built**, no Docker here),
+API-004, API-005 (+CTR-001 golden `testdata/render-job.json`), API-009, API-012, PKG-001 (`testdata/option-cases.json`),
+PKG-002, PKG-003, PKG-004, PKG-005 (migration 0003, **owner must run `pnpm --filter @repo/db migrate`**; also 0002 if not yet applied;
+the SQL was not applied to a database in this session), PKG-006, WEB-003 (disabled better-auth paths; reset restores key, sessions, password).
+Demo-reset workflow is disabled (manual `workflow_dispatch` only).
+
+Not done yet: WEB-001, WEB-002, WEB-004, WEB-005, WEB-006, INF-001, INF-002, INF-003, INF-004, INF-006 and the rest of INF-005
+(.dockerignore/digest pin review). Low items untouched; API-015 needed no change.
+
+### Medium review items: second batch
+
+Done: WEB-001 (playground always requests `response_type=json` and shows the presigned URL, no base64), WEB-002 (`(created_at, id)` cursor, LIKE wildcards escaped), WEB-004 (toggles follow `OPTION_DEFAULTS` exported from `@repo/schema`), WEB-005 (error/loading/empty states via `QueryState`, mutation `onError` toasts, retry rule, redirect to `/login` on UNAUTHORIZED), WEB-006 (`authz.test.ts`; `keys.rename` and `storage.remove` now return NOT_FOUND for other users' rows), INF-001 to INF-004 and INF-006 (turbo env/inputs, CI runs Postgres tests, the crypto test and `go test -race`, generated-file drift checks, actions pinned by SHA with Dependabot), INF-005 (.dockerignore).
+
+Not done: the `window.prompt` rename dialog (WEB-005), pinning the worker base image by digest (needs registry access), and all Low items. CI changes have not run on GitHub yet; check the first PR run.

@@ -64,12 +64,15 @@ export default function DocsPage() {
       <section className="grid gap-3">
         <h2 className="text-xl font-semibold">Authentication</h2>
         <p className="text-sm">
-          Send your access key as <code>X-Access-Key</code> (or <code>access_key</code>). To share a
-          link without sharing the key, sign it: add <code>access_key</code> and an optional{' '}
-          <code>expires</code> (unix seconds), then set <code>signature</code> to the hex
-          HMAC-SHA256 of the canonical query using your secret. The canonical query is every
-          parameter except <code>signature</code>, percent-encoded (RFC 3986), sorted by key then
-          value and joined with <code>&amp;</code>. The playground generates signed URLs for you.
+          Send your access key in the <code>X-Access-Key</code> header from your server. The key in
+          a query string is only accepted inside a signed URL, and only on <code>GET /v1/take</code>
+          ; <code>POST /v1/take</code>, <code>/v1/jobs/{'{id}'}</code> and <code>/v1/usage</code>{' '}
+          need the header. To share a link without sharing the key, sign it: add{' '}
+          <code>access_key</code> and an optional <code>expires</code> (unix seconds), then set{' '}
+          <code>signature</code> to the hex HMAC-SHA256 of the canonical query using your secret.
+          The canonical query is every parameter except <code>signature</code>, percent-encoded (RFC
+          3986), sorted by key then value and joined with <code>&amp;</code>. The playground
+          generates signed URLs for you.
         </p>
       </section>
 

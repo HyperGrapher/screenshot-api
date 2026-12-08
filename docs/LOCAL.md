@@ -44,7 +44,7 @@ The dashboard needs `BETTER_AUTH_SECRET` and `ENCRYPTION_KEY` (same as the API's
 To test the API directly, in another terminal:
 
 ```powershell
-curl.exe "http://localhost:8080/v1/take?url=https://example.com&access_key=<DEMO_ACCESS_KEY>" -o out.png
+curl.exe -H "X-Access-Key: <DEMO_ACCESS_KEY>" "http://localhost:8080/v1/take?url=https://example.com" -o out.png
 ```
 
 The API caches key lookups (including "not found") for 60 s. If you seed or change a key while the API is

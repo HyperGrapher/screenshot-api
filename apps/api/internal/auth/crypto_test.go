@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -14,6 +15,10 @@ func TestDecryptMatchesTypeScript(t *testing.T) {
 	cmd.Dir = "../../../../packages/db"
 	out, err := cmd.Output()
 	if err != nil {
+		if os.Getenv("CI") != "" {
+			// This is the only check that Go reads keys the dashboard encrypts; CI must not skip it.
+			t.Fatalf("node/tsx unavailable in CI: %v", err)
+		}
 		t.Skipf("node/tsx unavailable: %v", err)
 	}
 	got, err := Decrypt(strings.TrimSpace(string(out)), key)

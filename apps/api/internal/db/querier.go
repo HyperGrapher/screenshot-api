@@ -12,6 +12,7 @@ import (
 
 type Querier interface {
 	AddUsage(ctx context.Context, arg AddUsageParams) error
+	FailStaleJobs(ctx context.Context) ([]FailStaleJobsRow, error)
 	GetAPIKeyByAccessKey(ctx context.Context, accessKey string) (GetAPIKeyByAccessKeyRow, error)
 	GetAPIKeyByID(ctx context.Context, id pgtype.UUID) (GetAPIKeyByIDRow, error)
 	GetJob(ctx context.Context, arg GetJobParams) (GetJobRow, error)
@@ -24,6 +25,8 @@ type Querier interface {
 	InsertWebhookDelivery(ctx context.Context, arg InsertWebhookDeliveryParams) error
 	ListPendingDeliveries(ctx context.Context) ([]ListPendingDeliveriesRow, error)
 	ListUnfinishedJobs(ctx context.Context) ([]ListUnfinishedJobsRow, error)
+	// Replaces a finished job's options with a minimal, non-sensitive subset (no headers, cookies, scripts, URL query).
+	ScrubJobOptions(ctx context.Context, arg ScrubJobOptionsParams) error
 	UpdateJob(ctx context.Context, arg UpdateJobParams) error
 }
 

@@ -2,21 +2,28 @@ name: Demo reset
 
 # Clears what reviewers created (requests, jobs, usage, extra keys, storage targets, renders in R2)
 # and keeps the seeded demo key. Needs repository secrets; see docs/HANDOFF.md.
+# The nightly schedule is switched off for now (the demo account's plan rolls over monthly instead,
+# see API-006). To enable it again, add back:
+#   schedule:
+#     - cron: "17 3 * * *" # 03:17 UTC daily
 on:
-  schedule:
-    - cron: "17 3 * * *" # 03:17 UTC daily
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: demo-reset
+  cancel-in-progress: false
+
 jobs:
   reset:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           cache: pnpm

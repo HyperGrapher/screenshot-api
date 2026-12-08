@@ -79,6 +79,16 @@ func Dialer() *net.Dialer {
 // CheckURL is an early, best-effort check: http(s) only, no localhost names, and every address the
 // host resolves to must be public. It returns a message safe to show to the caller.
 func CheckURL(ctx context.Context, raw string, resolver *net.Resolver) error {
+	if resolver == nil {
+		resolver = net.DefaultResolver
+	}
+	return CheckURLWith(ctx, raw, func(ctx context.Context, host string) ([]netip.Addr, error) {
+		return resolver.LookupNetIP(ctx, "ip", host)
+	})
+}
+
+// CheckURLWith is CheckURL with a caller-supplied resolver (tests use a fake DNS).
+func CheckURLWith(ctx context.Context, raw string, lookup func(ctx context.Context, host string) ([]netip.Addr, error)) error {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" {
 		return errors.New("must be a valid http(s) URL")
@@ -96,12 +106,9 @@ func CheckURL(ctx context.Context, raw string, resolver *net.Resolver) error {
 		}
 		return nil
 	}
-	if resolver == nil {
-		resolver = net.DefaultResolver
-	}
 	rctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	addrs, err := resolver.LookupNetIP(rctx, "ip", host)
+	addrs, err := lookup(rctx, host)
 	if err != nil {
 		// A name that does not resolve yet is allowed: delivery will fail and be retried and logged.
 		return nil

@@ -23,19 +23,20 @@ export default function RequestsPage() {
   const [status, setStatus] = useState<'all' | 'ok' | 'error'>('all');
   const [cache, setCache] = useState<'all' | 'hit' | 'miss'>('all');
   const [host, setHost] = useState('');
-  // Keyset pagination: the stack of `before` cursors of pages already visited.
+  // Keyset pagination: the stack of cursors of pages already visited.
   const [cursors, setCursors] = useState<string[]>([]);
-  const before = cursors.at(-1);
+  const cursor = cursors.at(-1);
 
-  const { data, isFetching } = useQuery({
+  const query = useQuery({
     ...trpc.requests.list.queryOptions({
       status,
       cache,
       host: host || undefined,
-      before,
+      cursor,
     }),
-    refetchInterval: before ? false : 10_000,
+    refetchInterval: cursor ? false : 10_000,
   });
+  const { data, isFetching } = query;
   const reset = () => setCursors([]);
 
   return (
@@ -81,6 +82,17 @@ export default function RequestsPage() {
         {isFetching && <span className="text-muted-foreground text-xs">updating…</span>}
       </div>
 
+      {query.isError && (
+        <div
+          className="border-destructive/40 flex flex-wrap items-center gap-3 rounded-md border p-3 text-sm"
+          role="alert"
+        >
+          <span>Could not load requests: {query.error.message}</span>
+          <Button size="sm" variant="outline" onClick={() => query.refetch()}>
+            Try again
+          </Button>
+        </div>
+      )}
       <Table>
         <TableHeader>
           <TableRow>
@@ -130,8 +142,8 @@ export default function RequestsPage() {
         <Button
           variant="outline"
           size="sm"
-          disabled={!data?.nextBefore}
-          onClick={() => data?.nextBefore && setCursors((c) => [...c, data.nextBefore as string])}
+          disabled={!data?.nextCursor}
+          onClick={() => data?.nextCursor && setCursors((c) => [...c, data.nextCursor as string])}
         >
           Older
         </Button>

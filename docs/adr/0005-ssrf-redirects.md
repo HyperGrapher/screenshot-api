@@ -50,5 +50,5 @@ The residual TOCTOU (the guard resolves a name, the connection resolves it again
   `blocked_destination` without a request ever reaching the fixture; fetcher tests prove the
   connection uses the guard's address, not the system's.
 
-Residual: WebSockets and other non-HTTP traffic are not routed by Playwright's `route`; they are not
-covered by this guard (unchanged).
+Residual (closed by ADR 0008): WebSockets, prefetch and WebRTC are not routed by Playwright's
+`route`. They now go through the egress proxy described there.

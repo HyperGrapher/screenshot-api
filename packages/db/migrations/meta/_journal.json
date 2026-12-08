@@ -22,6 +22,13 @@
       "when": 1796674226079,
       "tag": "0002_mysterious_frightful_four",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796753641383,
+      "tag": "0003_thick_black_crow",
+      "breakpoints": true
     }
   ]
 }

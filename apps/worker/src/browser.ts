@@ -13,10 +13,19 @@ export class BrowserError extends Error {
 /** Launches Chromium from an explicit executable path; closed when the scope closes. */
 export const launchBrowser = (
   executablePath: string,
+  args: readonly string[] = [],
+  sandbox = true,
 ): Effect.Effect<Browser, BrowserError, Scope.Scope> =>
   Effect.acquireRelease(
     Effect.tryPromise({
-      try: () => chromium.launch({ executablePath, headless: true }),
+      try: () =>
+        chromium.launch({
+          executablePath,
+          headless: true,
+          args: [...args],
+          // playwright-core adds --no-sandbox unless this is true.
+          chromiumSandbox: sandbox,
+        }),
       catch: (cause) => new BrowserError(`failed to launch ${executablePath}`, { cause }),
     }),
     (browser) => Effect.promise(() => browser.close()),

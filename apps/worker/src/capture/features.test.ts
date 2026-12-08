@@ -41,6 +41,9 @@ describe.skipIf(!chromePath)('capture features (CHROME_PATH)', () => {
     selectorWaitMs: 1_500,
   });
   let fixture: Server;
+  let other: Server; // a second site (127.0.0.2) that the first one's pages load resources from
+  let otherBase: string;
+  const seenOther: Array<{ url: string; headers: IncomingMessage['headers'] }> = [];
   let base: string;
   const seen: Array<{ url: string; headers: IncomingMessage['headers'] }> = [];
 
@@ -54,11 +57,38 @@ describe.skipIf(!chromePath)('capture features (CHROME_PATH)', () => {
     '/delayed': page(
       '<script>setTimeout(()=>{const d=document.createElement("div");d.id="late";d.style.cssText="width:100px;height:100px;background:#00a000";document.body.appendChild(d)},500)</script>',
     ),
+    // A preloader that covers the page and fades out ~1.5 s after load, like a splash counter.
+    '/preloader': page(
+      '<div style="width:300px;height:300px;background:#00a000"></div><div id="pre" style="position:fixed;inset:0;z-index:900;background:#c00;transition:opacity .4s"></div><script>setTimeout(()=>{document.getElementById("pre").style.opacity="0"},1500);setTimeout(()=>document.getElementById("pre").remove(),1900)</script>',
+    ),
+    // A client-rendered shell: nothing but a script until the "app" mounts.
+    '/csr': page(
+      '<div id="root"></div><script>setTimeout(()=>{root.innerHTML=\'<div style="width:300px;height:300px;background:#00a000"></div>\'},1500)</script>',
+    ),
+    // Never stops moving: the settle step must still give up and capture.
+    '/spinner': page(
+      '<div style="width:300px;height:300px;background:#00a000"></div><div style="position:fixed;right:10px;top:10px;width:40px;height:40px;background:#c00;animation:s 1s linear infinite"></div><style>@keyframes s{to{transform:rotate(360deg)}}</style>',
+    ),
+    '/huge-image': page(
+      '<div style="width:100px;height:100px;background:#00a000"></div><img src="/huge" width="10" height="10">',
+    ),
+    '/popup-open': page(
+      '<div style="width:100px;height:100px;background:#00a000"></div><script>window.open("/boxes")</script>',
+    ),
+    '/popup-blocked': page(
+      '<div style="width:100px;height:100px;background:#00a000"></div><script>window.open("/secret-popup")</script>',
+    ),
+    '/popup-link': page(
+      '<a id="go" target="_blank" href="/boxes" style="display:block;width:100px;height:100px;background:#00a000">x</a>',
+    ),
     '/click': page(
       '<button id="go" style="display:block;width:100px;height:50px" onclick="document.getElementById(\'box\').style.background=\'#00a000\'">go</button><div id="box" style="width:100px;height:100px;background:#c00"></div>',
     ),
     '/lazy': page(
       '<div style="height:2400px;background:#eee"></div><div id="lazy" style="height:200px;background:#ccc"></div><div style="height:400px;background:#eee"></div><script>new IntersectionObserver((es)=>es.forEach(e=>{if(e.isIntersecting)e.target.style.background="#00a000"})).observe(document.getElementById("lazy"))</script>',
+    ),
+    '/tall-element': page(
+      '<div id="t" style="width:200px;height:60000px;background:#00a000"></div>',
     ),
     '/tall': page('<div style="height:20000px;background:linear-gradient(#c00,#00c)"></div>'),
     '/banner': page(
@@ -85,9 +115,26 @@ describe.skipIf(!chromePath)('capture features (CHROME_PATH)', () => {
   };
 
   beforeAll(async () => {
+    other = createServer((req, res) => {
+      seenOther.push({ url: req.url ?? '/', headers: req.headers });
+      res.setHeader('Content-Type', 'image/gif');
+      res.end(Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64'));
+    }).listen(0, '127.0.0.2');
+    await new Promise((r) => other.once('listening', r));
+    otherBase = `http://127.0.0.2:${(other.address() as AddressInfo).port}`;
     fixture = createServer((req, res) => {
       const url = req.url ?? '/';
       seen.push({ url, headers: req.headers });
+      if (url === '/xsite') {
+        res.setHeader('Content-Type', 'text/html');
+        return res.end(page(`<img src="/same.gif"><img src="${otherBase}/third.gif">`));
+      }
+      if (url === '/same.gif') {
+        res.setHeader('Content-Type', 'image/gif');
+        return res.end(
+          Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64'),
+        );
+      }
       if (url === '/echo') {
         res.setHeader('Content-Type', 'text/html');
         const h = req.headers;
@@ -145,6 +192,24 @@ describe.skipIf(!chromePath)('capture features (CHROME_PATH)', () => {
         res.setHeader('Location', `/hop/${Number(loop[1]) + 1}`);
         return res.end();
       }
+      if (url === '/huge') {
+        // ~200 MB streamed in 1 MB chunks, stopped when the worker hangs up
+        res.setHeader('Content-Type', 'image/png');
+        let sent = 0;
+        const chunk = Buffer.alloc(1024 * 1024);
+        const pump = () => {
+          while (sent < 200 && !res.destroyed) {
+            sent++;
+            if (!res.write(chunk)) return void res.once('drain', pump);
+          }
+          res.end();
+        };
+        return pump();
+      }
+      if (url === '/secret-popup') {
+        res.setHeader('Content-Type', 'text/html');
+        return res.end(page('secret'));
+      }
       const html = pages[url.split('?')[0] ?? ''];
       if (html) {
         res.setHeader('Content-Type', 'text/html');
@@ -161,6 +226,8 @@ describe.skipIf(!chromePath)('capture features (CHROME_PATH)', () => {
   afterAll(async () => {
     fixture?.closeAllConnections();
     fixture?.close();
+    other?.closeAllConnections();
+    other?.close();
     await engine.stop();
   });
 
@@ -264,6 +331,19 @@ describe.skipIf(!chromePath)('capture features (CHROME_PATH)', () => {
       expect(webpDims(webp.bytes)).toEqual({ w: 400, h: 3000 });
       const webpHi = await run({ url: u('/lazy'), format: 'webp', device_scale_factor: 2 });
       expect(webpDims(webpHi.bytes)).toEqual({ w: 800, h: 600 });
+      // webp cannot encode 16,384, and a high device scale shrinks the cap in CSS pixels
+      const tallWebp = await run({ url: u('/tall'), full_page: true, format: 'webp' });
+      expect(webpDims(tallWebp.bytes).h).toBeLessThanOrEqual(16_383);
+      const tallHi = await run({
+        url: u('/tall'),
+        full_page: true,
+        device_scale_factor: 4,
+        viewport_width: 1000,
+        viewport_height: 800,
+      });
+      expect(dims(tallHi.bytes).h).toBe(16_384);
+      const hugeEl = await run({ url: u('/tall-element'), selector: '#t' });
+      expect(dims(hugeEl.bytes).h).toBe(LIMITS.maxFullPageHeight);
       const elHi = await run({
         url: u('/element'),
         selector: '#card',
@@ -278,9 +358,118 @@ describe.skipIf(!chromePath)('capture features (CHROME_PATH)', () => {
     it('waits for a selector that appears later', async () => {
       const out = await run({ url: u('/delayed'), wait_for_selector: '#late' });
       expect(near(rgb(out.bytes, 50, 50), GREEN)).toBe(true);
-      const early = await run({ url: u('/delayed') });
+      const early = await run({ url: u('/delayed'), wait_until_stable: false });
       expect(near(rgb(early.bytes, 50, 50), WHITE)).toBe(true);
     }, 30_000);
+
+    it('a huge subresource does not take the worker down', async () => {
+      const before = process.memoryUsage().rss;
+      const out = await run({ url: u('/huge-image') });
+      expect(near(rgb(out.bytes, 50, 50), GREEN)).toBe(true);
+      expect(process.memoryUsage().rss - before).toBeLessThan(150 * 1024 * 1024);
+    }, 60_000);
+
+    describe('target-site scoping', () => {
+      it('custom headers stay on the target site', async () => {
+        seen.length = 0;
+        seenOther.length = 0;
+        await run({ url: u('/xsite'), headers: { 'X-Secret': 'token' } });
+        const same = seen.find((r) => r.url === '/same.gif');
+        expect(same?.headers['x-secret']).toBe('token');
+        expect(seenOther.length).toBeGreaterThan(0); // the third-party image was fetched...
+        expect(seenOther.every((r) => r.headers['x-secret'] === undefined)).toBe(true); // ...without the header
+      }, 30_000);
+
+      it('SameSite=Strict cookies are not sent on cross-site subresource requests', async () => {
+        seen.length = 0;
+        seenOther.length = 0;
+        await run({
+          url: u('/xsite'),
+          cookies: [
+            { name: 'strict', value: '1', domain: '127.0.0.2', path: '/', same_site: 'Strict' },
+            {
+              name: 'plain',
+              value: '1',
+              domain: '127.0.0.2',
+              path: '/',
+              same_site: 'None',
+              secure: false,
+            },
+          ],
+        });
+        const third = seenOther.find((r) => r.url === '/third.gif');
+        expect(String(third?.headers.cookie ?? '')).not.toContain('strict=1');
+      }, 30_000);
+    });
+
+    describe('popups', () => {
+      const guardWithoutSecrets: NetworkGuard = {
+        check: async (url) =>
+          url.includes('/secret-popup')
+            ? { ok: false, kind: 'blocked', reason: 'test' }
+            : { ok: true },
+      };
+
+      it('window.open to a reachable URL does not crash the worker', async () => {
+        const out = await run({ url: u('/popup-open') });
+        expect(near(rgb(out.bytes, 50, 50), GREEN)).toBe(true);
+        expect(near(rgb((await run({ url: u('/boxes') })).bytes, 50, 50), RED)).toBe(true);
+      }, 30_000);
+
+      it('window.open to a blocked URL is refused and the page still renders', async () => {
+        seen.length = 0;
+        const out = await run({ url: u('/popup-blocked') }, guardWithoutSecrets);
+        expect(near(rgb(out.bytes, 50, 50), GREEN)).toBe(true);
+        expect(seen.some((r) => r.url === '/secret-popup')).toBe(false);
+        expect(near(rgb((await run({ url: u('/boxes') })).bytes, 50, 50), RED)).toBe(true);
+      }, 30_000);
+
+      it('click_selector on a target=_blank link renders the original page', async () => {
+        const out = await run({ url: u('/popup-link'), click_selector: '#go' });
+        expect(near(rgb(out.bytes, 50, 50), GREEN)).toBe(true);
+        expect(near(rgb((await run({ url: u('/boxes') })).bytes, 50, 50), RED)).toBe(true);
+      }, 30_000);
+    });
+
+    describe('wait_until_stable', () => {
+      it('waits out a preloader overlay that fades away after load', async () => {
+        const out = await run({ url: u('/preloader') });
+        expect(near(rgb(out.bytes, 100, 100), GREEN)).toBe(true);
+        const early = await run({ url: u('/preloader'), wait_until_stable: false });
+        expect(near(rgb(early.bytes, 100, 100), RED)).toBe(true);
+      }, 30_000);
+
+      it('waits for a client-rendered shell to mount', async () => {
+        const out = await run({ url: u('/csr') });
+        expect(near(rgb(out.bytes, 100, 100), GREEN)).toBe(true);
+        const early = await run({ url: u('/csr'), wait_until_stable: false });
+        expect(near(rgb(early.bytes, 100, 100), WHITE)).toBe(true);
+      }, 30_000);
+
+      it('gives up on a page that never stops animating', async () => {
+        const started = Date.now();
+        const out = await run({ url: u('/spinner') });
+        expect(near(rgb(out.bytes, 100, 100), GREEN)).toBe(true);
+        expect(Date.now() - started).toBeLessThan(12_000);
+      }, 30_000);
+
+      it('flags a render whose settle step was cut short by a small timeout (stored with ttl=0)', async () => {
+        const out = await run({ url: u('/csr') }, open, 5_000);
+        expect(out.truncated).toBe(true);
+        expect(near(rgb(out.bytes, 100, 100), WHITE)).toBe(true);
+      }, 30_000);
+
+      it('does not flag a render that had its full settle budget, even if the page never settles', async () => {
+        expect((await run({ url: u('/spinner') })).truncated).toBeUndefined();
+        expect((await run({ url: u('/csr') })).truncated).toBeUndefined();
+      }, 40_000);
+
+      it('does not delay a static page much', async () => {
+        const started = Date.now();
+        await run({ url: u('/boxes') });
+        expect(Date.now() - started).toBeLessThan(4_000);
+      }, 30_000);
+    });
 
     it('fails with selector_not_found when the selector never appears', async () => {
       const e = await fails(run({ url: u('/boxes'), wait_for_selector: '#never' }));

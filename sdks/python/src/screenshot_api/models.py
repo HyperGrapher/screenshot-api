@@ -43,6 +43,7 @@ class SameSite(StrEnum):
 class Cookie(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
+        populate_by_name=True,
     )
     name: Annotated[str, Field(max_length=256, min_length=1)]
     value: Annotated[str, Field(max_length=4096)]
@@ -63,10 +64,15 @@ class ResponseType(StrEnum):
 class RenderOptions(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
+        populate_by_name=True,
     )
     url: Annotated[
         str | None,
-        Field(description='Page to capture (http or https).', pattern='^https?:\\/\\/'),
+        Field(
+            description='Page to capture (http or https).',
+            max_length=8192,
+            pattern='^https?:\\/\\/(?:\\[[0-9a-fA-F:.]+\\]|[^\\s/?#@\\[\\]:]+)(?::\\d{1,5})?(?:[/?#]\\S*)?$',
+        ),
     ] = None
     html: Annotated[
         str | None,
@@ -111,6 +117,12 @@ class RenderOptions(BaseModel):
         float | None,
         Field(description='Extra seconds to wait after load.', ge=0.0, le=30.0),
     ] = 0
+    wait_until_stable: Annotated[
+        bool | None,
+        Field(
+            description='After load, wait for preloaders to disappear, client-rendered content to appear and the page to stop changing (bounded). false captures right after load.'
+        ),
+    ] = True
     wait_for_selector: Annotated[str | None, Field(max_length=500, min_length=1)] = None
     click_selector: Annotated[
         str | None,
@@ -139,7 +151,8 @@ class RenderOptions(BaseModel):
         ]
         | None,
         Field(
-            description='Extra request headers. Sent to every origin the page contacts.'
+            description='Extra request headers. Sent only to the target site (the url you asked for and its same-site redirects and subresources), never to third-party hosts the page loads. Ignored for html and markdown input.',
+            max_length=50,
         ),
     ] = None
     cookies: Annotated[list[Cookie] | None, Field(max_length=50)] = None
@@ -174,7 +187,7 @@ class RenderOptions(BaseModel):
         Field(
             description='Called with a signed POST when an async job finishes. Requires async=true.',
             max_length=2048,
-            pattern='^https?:\\/\\/',
+            pattern='^https?:\\/\\/(?:\\[[0-9a-fA-F:.]+\\]|[^\\s/?#@\\[\\]:]+)(?::\\d{1,5})?(?:[/?#]\\S*)?$',
         ),
     ] = None
     storage: Annotated[

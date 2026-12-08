@@ -81,13 +81,22 @@ type fakeJobs struct {
 	store *memStore
 	calls atomic.Int32
 	delay time.Duration
-	err   error
-	last  atomic.Pointer[jobs.Job]
+	// budgeted makes Submit fail with render_timeout when delay exceeds the job's deadline.
+	budgeted bool
+	err      error
+	last     atomic.Pointer[jobs.Job]
 }
 
 func (f *fakeJobs) Submit(_ context.Context, j jobs.Job) (jobs.Result, error) {
 	f.calls.Add(1)
 	f.last.Store(&j)
+	if f.budgeted {
+		// Honour the job's own deadline like the real dispatcher.
+		if wait := time.Until(j.Deadline); wait < f.delay {
+			time.Sleep(wait)
+			return jobs.Result{}, &jobs.RenderError{Code: "render_timeout", Message: "render deadline exceeded"}
+		}
+	}
 	time.Sleep(f.delay)
 	if f.err != nil {
 		return jobs.Result{}, f.err
@@ -151,7 +160,7 @@ func TestAuth(t *testing.T) {
 	if rec := get(h, "/v1/take?url=https://example.com"); rec.Code != 401 || errCode(t, rec) != "missing_access_key" {
 		t.Fatalf("missing: %d %s", rec.Code, rec.Body)
 	}
-	if rec := get(h, "/v1/take?url=https://example.com&access_key=nope"); rec.Code != 401 || errCode(t, rec) != "invalid_access_key" {
+	if rec := get(h, "/v1/take?url=https://example.com", "X-Access-Key", "nope"); rec.Code != 401 || errCode(t, rec) != "invalid_access_key" {
 		t.Fatalf("invalid: %d %s", rec.Code, rec.Body)
 	}
 	if fj.calls.Load() != 0 {
@@ -160,14 +169,14 @@ func TestAuth(t *testing.T) {
 	if rec := get(h, "/v1/take?url=https://example.com", "X-Access-Key", "ak_demo"); rec.Code != 200 {
 		t.Fatalf("header auth: %d %s", rec.Code, rec.Body)
 	}
-	if rec := get(h, "/v1/take?url=https://example.com&access_key=ak_demo"); rec.Code != 200 {
-		t.Fatalf("query auth: %d %s", rec.Code, rec.Body)
+	if rec := get(h, "/v1/take?url=https://example.com&access_key=ak_demo"); rec.Code != 403 || errCode(t, rec) != "invalid_signature" {
+		t.Fatalf("an unsigned query-string key must be refused: %d %s", rec.Code, rec.Body)
 	}
 }
 
 func TestInvalidOptionsListFields(t *testing.T) {
 	h, _, fj := setup(t)
-	rec := get(h, "/v1/take?access_key=ak_demo&url=file:///etc/passwd&viewport_width=99999")
+	rec := get(h, "/v1/take?url=file:///etc/passwd&viewport_width=99999", "X-Access-Key", "ak_demo")
 	if rec.Code != 400 || errCode(t, rec) != "invalid_options" {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
@@ -181,7 +190,7 @@ func TestInvalidOptionsListFields(t *testing.T) {
 
 func TestMissThenHit(t *testing.T) {
 	h, _, fj := setup(t)
-	first := get(h, "/v1/take?access_key=ak_demo&url=https://example.com")
+	first := get(h, "/v1/take?url=https://example.com", "X-Access-Key", "ak_demo")
 	if first.Code != 200 || first.Header().Get("X-Cache") != "MISS" || first.Header().Get("Content-Type") != "image/png" {
 		t.Fatalf("miss: %d %v", first.Code, first.Header())
 	}
@@ -195,7 +204,7 @@ func TestMissThenHit(t *testing.T) {
 	if job.TTLSeconds != 3600 || time.Until(job.Deadline) > 31*time.Second {
 		t.Fatalf("job %+v", job)
 	}
-	second := get(h, "/v1/take?access_key=ak_demo&url=https://example.com&format=png&response_type=binary")
+	second := get(h, "/v1/take?url=https://example.com&format=png&response_type=binary", "X-Access-Key", "ak_demo")
 	if second.Header().Get("X-Cache") != "HIT" || fj.calls.Load() != 1 || second.Body.String() != first.Body.String() {
 		t.Fatalf("hit: %v calls=%d", second.Header(), fj.calls.Load())
 	}
@@ -203,10 +212,10 @@ func TestMissThenHit(t *testing.T) {
 
 func TestStaleCacheRenders(t *testing.T) {
 	h, store, fj := setup(t)
-	get(h, "/v1/take?access_key=ak_demo&url=https://example.com")
+	get(h, "/v1/take?url=https://example.com", "X-Access-Key", "ak_demo")
 	key := fj.last.Load().ObjectKey
 	store.put(key, []byte("old"), time.Now().Add(-2*time.Hour)) // older than the 1h TTL
-	rec := get(h, "/v1/take?access_key=ak_demo&url=https://example.com")
+	rec := get(h, "/v1/take?url=https://example.com", "X-Access-Key", "ak_demo")
 	if rec.Header().Get("X-Cache") != "MISS" || fj.calls.Load() != 2 {
 		t.Fatalf("stale object must re-render: %v calls=%d", rec.Header(), fj.calls.Load())
 	}
@@ -219,8 +228,8 @@ func TestCacheIsPerAccount(t *testing.T) {
 		Keys:  fakeKeys{"a": {UserID: "u1"}, "b": {UserID: "u2"}},
 		Store: store, Jobs: fj, CacheTTL: time.Hour,
 	})
-	get(h, "/v1/take?access_key=a&url=https://example.com")
-	get(h, "/v1/take?access_key=b&url=https://example.com")
+	get(h, "/v1/take?url=https://example.com", "X-Access-Key", "a")
+	get(h, "/v1/take?url=https://example.com", "X-Access-Key", "b")
 	if fj.calls.Load() != 2 {
 		t.Fatalf("accounts must not share cache entries, got %d renders", fj.calls.Load())
 	}
@@ -235,7 +244,7 @@ func TestSingleflightSharesOneRender(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			recs <- get(h, "/v1/take?access_key=ak_demo&url=https://example.com")
+			recs <- get(h, "/v1/take?url=https://example.com", "X-Access-Key", "ak_demo")
 		}()
 	}
 	wg.Wait()
@@ -257,6 +266,39 @@ func TestSingleflightSharesOneRender(t *testing.T) {
 	}
 }
 
+func TestFollowerWithLongerTimeoutIsNotFailedByShortLeader(t *testing.T) {
+	h, _, fj := setup(t)
+	fj.budgeted = true
+	fj.delay = 1500 * time.Millisecond // longer than the leader's 1 s budget, shorter than the follower's
+	leader := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		leader <- get(h, "/v1/take?url=https://example.com&timeout=1", "X-Access-Key", "ak_demo")
+	}()
+	time.Sleep(50 * time.Millisecond)
+	rec := get(h, "/v1/take?url=https://example.com&timeout=30", "X-Access-Key", "ak_demo")
+	if rec.Code != 200 {
+		t.Fatalf("follower got %d: %s", rec.Code, rec.Body.String())
+	}
+	if l := <-leader; l.Code != 503 {
+		t.Fatalf("the short leader should time out, got %d", l.Code)
+	}
+}
+
+func TestFollowerReturnsAtItsOwnDeadline(t *testing.T) {
+	h, _, fj := setup(t)
+	fj.delay = 3 * time.Second
+	go get(h, "/v1/take?url=https://example.com&timeout=30", "X-Access-Key", "ak_demo")
+	time.Sleep(50 * time.Millisecond)
+	began := time.Now()
+	rec := get(h, "/v1/take?url=https://example.com&timeout=1", "X-Access-Key", "ak_demo")
+	if rec.Code != 503 {
+		t.Fatalf("want 503 render_timeout, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if d := time.Since(began); d > 2*time.Second {
+		t.Fatalf("follower waited %s, longer than its own 1s budget", d)
+	}
+}
+
 func TestRenderErrorsMapToHTTP(t *testing.T) {
 	cases := []struct {
 		code   string
@@ -273,7 +315,7 @@ func TestRenderErrorsMapToHTTP(t *testing.T) {
 		t.Run(c.code, func(t *testing.T) {
 			h, _, fj := setup(t)
 			fj.err = &jobs.RenderError{Code: c.code, Message: "x"}
-			rec := get(h, "/v1/take?access_key=ak_demo&url=https://example.com")
+			rec := get(h, "/v1/take?url=https://example.com", "X-Access-Key", "ak_demo")
 			if rec.Code != c.status || errCode(t, rec) != c.code {
 				t.Fatalf("%d %s", rec.Code, rec.Body)
 			}
@@ -284,14 +326,14 @@ func TestRenderErrorsMapToHTTP(t *testing.T) {
 	}
 	h, _, fj := setup(t)
 	fj.err = &jobs.RenderError{Code: "made_up", Message: "x"}
-	if rec := get(h, "/v1/take?access_key=ak_demo&url=https://example.com"); rec.Code != 500 || errCode(t, rec) != "internal_error" {
+	if rec := get(h, "/v1/take?url=https://example.com", "X-Access-Key", "ak_demo"); rec.Code != 500 || errCode(t, rec) != "internal_error" {
 		t.Fatalf("unknown worker codes must become internal_error: %d %s", rec.Code, rec.Body)
 	}
 }
 
 func TestResponseTypes(t *testing.T) {
 	h, _, _ := setup(t)
-	rec := get(h, "/v1/take?access_key=ak_demo&url=https://example.com&response_type=json")
+	rec := get(h, "/v1/take?url=https://example.com&response_type=json", "X-Access-Key", "ak_demo")
 	var body struct {
 		URL         string `json:"url"`
 		ContentType string `json:"content_type"`
@@ -300,7 +342,7 @@ func TestResponseTypes(t *testing.T) {
 	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &body) != nil || !strings.HasPrefix(body.URL, "https://bucket.example/renders/u1/") || body.ContentType != "image/png" || body.ExpiresAt == "" {
 		t.Fatalf("json: %d %s", rec.Code, rec.Body)
 	}
-	rec = get(h, "/v1/take?access_key=ak_demo&url=https://example.com&response_type=redirect")
+	rec = get(h, "/v1/take?url=https://example.com&response_type=redirect", "X-Access-Key", "ak_demo")
 	if rec.Code != http.StatusFound || !strings.HasPrefix(rec.Header().Get("Location"), "https://bucket.example/renders/u1/") {
 		t.Fatalf("redirect: %d %v", rec.Code, rec.Header())
 	}
@@ -363,7 +405,7 @@ func TestPostAuthAndBodyErrors(t *testing.T) {
 
 func TestPostAndGetShareCacheEntries(t *testing.T) {
 	h, _, fj := setup(t)
-	get(h, "/v1/take?access_key=ak_demo&url=https://example.com&selector=%23a")
+	get(h, "/v1/take?url=https://example.com&selector=%23a", "X-Access-Key", "ak_demo")
 	rec := post(h, "/v1/take", `{"url":"https://example.com","selector":"#a"}`, "X-Access-Key", "ak_demo")
 	if rec.Header().Get("X-Cache") != "HIT" || fj.calls.Load() != 1 {
 		t.Fatalf("equivalent GET and POST must share one render: %v calls=%d", rec.Header(), fj.calls.Load())
@@ -491,15 +533,15 @@ func TestConcurrencyLimit(t *testing.T) {
 
 func TestCacheAndCacheTTLOptions(t *testing.T) {
 	h, store, fj := setup(t)
-	const base = "/v1/take?access_key=ak_demo&url=https%3A%2F%2Fexample.com"
-	if rec := get(h, base); rec.Header().Get("X-Cache") != "MISS" {
+	const base = "/v1/take?url=https%3A%2F%2Fexample.com"
+	if rec := get(h, base, "X-Access-Key", "ak_demo"); rec.Header().Get("X-Cache") != "MISS" {
 		t.Fatal("first request should miss")
 	}
-	if rec := get(h, base); rec.Header().Get("X-Cache") != "HIT" {
+	if rec := get(h, base, "X-Access-Key", "ak_demo"); rec.Header().Get("X-Cache") != "HIT" {
 		t.Fatal("second request should hit")
 	}
 	// cache=false renders again even though a fresh object exists, and the cache key is unchanged.
-	if rec := get(h, base+"&cache=false"); rec.Header().Get("X-Cache") != "MISS" {
+	if rec := get(h, base+"&cache=false", "X-Access-Key", "ak_demo"); rec.Header().Get("X-Cache") != "MISS" {
 		t.Fatalf("cache=false should re-render, got %q", rec.Header().Get("X-Cache"))
 	}
 	if fj.calls.Load() != 2 {
@@ -514,16 +556,16 @@ func TestCacheAndCacheTTLOptions(t *testing.T) {
 		i.CreatedAt = time.Now().Add(-10 * time.Minute)
 		store.info[k] = i
 	}
-	if rec := get(h, base+"&cache_ttl=60"); rec.Header().Get("X-Cache") != "MISS" {
+	if rec := get(h, base+"&cache_ttl=60", "X-Access-Key", "ak_demo"); rec.Header().Get("X-Cache") != "MISS" {
 		t.Fatal("10-minute-old object is stale for cache_ttl=60")
 	}
 	if got := fj.last.Load().TTLSeconds; got != 60 {
 		t.Fatalf("worker should store ttl 60, got %d", got)
 	}
-	if rec := get(h, base+"&cache_ttl=3600"); rec.Header().Get("X-Cache") != "HIT" {
+	if rec := get(h, base+"&cache_ttl=3600", "X-Access-Key", "ak_demo"); rec.Header().Get("X-Cache") != "HIT" {
 		t.Fatal("fresh render is within a 1 h cache_ttl")
 	}
-	if rec := get(h, base+"&cache_ttl=5"); rec.Code != 400 {
+	if rec := get(h, base+"&cache_ttl=5", "X-Access-Key", "ak_demo"); rec.Code != 400 {
 		t.Fatalf("cache_ttl below 60 must be rejected, got %d", rec.Code)
 	}
 }
@@ -572,6 +614,27 @@ func (m *memJobs) Get(_ context.Context, id, userID string) (async.Job, error) {
 		return *j, nil
 	}
 	return async.Job{}, async.ErrNotFound
+}
+
+func (m *memJobs) Scrub(_ context.Context, id string, keep map[string]any) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.jobs[id].Options = keep
+	return nil
+}
+
+// FailStale fails queued/running jobs created before staleBefore (zero value: none).
+func (m *memJobs) FailStale(context.Context) ([]async.Job, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []async.Job
+	for _, j := range m.jobs {
+		if (j.Status == async.Queued || j.Status == async.Running) && j.CreatedAt.Before(time.Now().Add(-time.Hour)) {
+			j.Status, j.ErrorCode, j.FinishedAt, j.Options = async.Failed, "render_timeout", time.Now(), map[string]any{}
+			out = append(out, *j)
+		}
+	}
+	return out, nil
 }
 
 func (m *memJobs) Unfinished(context.Context) ([]async.Job, error) {
@@ -925,5 +988,191 @@ func TestUsageEndpoint(t *testing.T) {
 	}
 	if rec := get(h, "/v1/usage"); rec.Code != 401 {
 		t.Fatalf("unauthenticated: %d", rec.Code)
+	}
+}
+
+// ---- what a signed URL protects (ADR 0009) ----
+
+func TestStrippedSignatureIsRejected(t *testing.T) {
+	h, _, fj := setup(t)
+	params := url.Values{"url": {"https://example.com"}, "access_key": {"ak_demo"}, "expires": {"1"}}
+	signed := signedPath("sk_demo", params) // long expired
+	if rec := get(h, signed); rec.Code != 403 || errCode(t, rec) != "signature_expired" {
+		t.Fatalf("expired link: %d %s", rec.Code, rec.Body)
+	}
+	// Drop signature and expires and aim the link somewhere else: the key alone must not render.
+	stripped := "/v1/take?access_key=ak_demo&url=https%3A%2F%2Fevil.example"
+	if rec := get(h, stripped); rec.Code != 403 || errCode(t, rec) != "invalid_signature" {
+		t.Fatalf("stripped signature: %d %s", rec.Code, rec.Body)
+	}
+	if fj.calls.Load() != 0 {
+		t.Fatal("nothing may render for an unsigned query-string key")
+	}
+}
+
+func TestSignedQueryCannotAuthorizePOST(t *testing.T) {
+	h, _, fj := setup(t)
+	signed := signedPath("sk_demo", url.Values{"url": {"https://example.com"}, "access_key": {"ak_demo"}})
+	rec := post(h, signed, `{"html":"<h1>other</h1>","format":"pdf"}`)
+	if rec.Code != 400 || errCode(t, rec) != "invalid_options" {
+		t.Fatalf("signed POST: %d %s", rec.Code, rec.Body)
+	}
+	// Even with a header the signature is refused: the body would not be covered by it.
+	rec = post(h, signed, `{"html":"<h1>other</h1>"}`, "X-Access-Key", "ak_demo")
+	if rec.Code != 400 || errCode(t, rec) != "invalid_options" {
+		t.Fatalf("signed POST with header: %d %s", rec.Code, rec.Body)
+	}
+	// A key only in the query string cannot POST either.
+	rec = post(h, "/v1/take?access_key=ak_demo", `{"html":"x"}`)
+	if rec.Code != 401 || errCode(t, rec) != "missing_access_key" {
+		t.Fatalf("query key POST: %d %s", rec.Code, rec.Body)
+	}
+	if fj.calls.Load() != 0 {
+		t.Fatal("none of these may render")
+	}
+}
+
+func TestQueryKeyCannotReadUsageOrJobs(t *testing.T) {
+	h, _, _ := setup(t)
+	signed := func(path string) string {
+		v := url.Values{"access_key": {"ak_demo"}}
+		v.Set("signature", signing.Sign("sk_demo", v))
+		return path + "?" + v.Encode()
+	}
+	for _, path := range []string{"/v1/usage", "/v1/jobs/anything"} {
+		if rec := get(h, path+"?access_key=ak_demo"); rec.Code != 401 || errCode(t, rec) != "missing_access_key" {
+			t.Fatalf("%s with a query key: %d %s", path, rec.Code, rec.Body)
+		}
+		if rec := get(h, signed(path)); rec.Code != 400 || errCode(t, rec) != "invalid_options" {
+			t.Fatalf("%s with a signed query: %d %s", path, rec.Code, rec.Body)
+		}
+	}
+}
+
+func TestHeaderAuthStillWorks(t *testing.T) {
+	h, _, _ := setup(t)
+	if rec := get(h, "/v1/take?url=https%3A%2F%2Fexample.com", "X-Access-Key", "ak_demo"); rec.Code != 200 {
+		t.Fatalf("GET: %d %s", rec.Code, rec.Body)
+	}
+	if rec := post(h, "/v1/take", `{"url":"https://example.com"}`, "X-Access-Key", "ak_demo"); rec.Code != 200 {
+		t.Fatalf("POST: %d %s", rec.Code, rec.Body)
+	}
+	// A valid signed link still works on its own.
+	if rec := get(h, signedPath("sk_demo", url.Values{"url": {"https://example.com"}, "access_key": {"ak_demo"}})); rec.Code != 200 {
+		t.Fatalf("signed GET: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func quotaAsyncSetup(t *testing.T, plan auth.Plan) (*API, *memJobs, *fakeJobs) {
+	t.Helper()
+	key := auth.Key{ID: "k1", UserID: "u1", Secret: "sk_demo", Plan: plan}
+	store := newMem()
+	fj := &fakeJobs{store: store, delay: 80 * time.Millisecond}
+	mj := newMemJobs()
+	api := NewAPI(Deps{
+		Keys:  fakeKeys{"ak_demo": {ID: "k1", UserID: "u1", Secret: "sk_demo", Plan: plan}},
+		Store: store, Jobs: fj, CacheTTL: time.Hour, PresignTTL: time.Minute,
+		Limits: limits.New(nil), Async: mj, Webhooks: &fakeNotifier{},
+		KeyByID: func(context.Context, string) (auth.Key, error) { return key, nil },
+	})
+	t.Cleanup(api.Wait)
+	return api, mj, fj
+}
+
+func TestAsyncJobsRespectQuotaWhenTheyStart(t *testing.T) {
+	api, _, fj := quotaAsyncSetup(t, auth.Plan{RatePerMinute: 100000, MonthlyQuota: 1, MaxConcurrency: 1})
+	var ids []string
+	for i := 0; i < 3; i++ {
+		// distinct urls: three real renders, not three cache hits
+		rec := get(api, "/v1/take?async=true&url=https%3A%2F%2Fexample.com%2F"+strconv.Itoa(i), "X-Access-Key", "ak_demo")
+		if rec.Code != 202 {
+			t.Fatalf("job %d: %d %s", i, rec.Code, rec.Body)
+		}
+		ids = append(ids, jobBody(t, rec)["job_id"].(string))
+	}
+	waitFor(t, "all jobs to finish", func() bool {
+		for _, id := range ids {
+			if st := jobBody(t, get(api, "/v1/jobs/"+id, "X-Access-Key", "ak_demo"))["status"]; st != "succeeded" && st != "failed" {
+				return false
+			}
+		}
+		return true
+	})
+	ok, quota := 0, 0
+	for _, id := range ids {
+		b := jobBody(t, get(api, "/v1/jobs/"+id, "X-Access-Key", "ak_demo"))
+		if b["status"] == "succeeded" {
+			ok++
+		} else if e, _ := b["error"].(map[string]any); e["code"] == "quota_exceeded" {
+			quota++
+		}
+	}
+	if ok != 1 || quota != 2 || fj.calls.Load() != 1 {
+		t.Fatalf("succeeded=%d quota_exceeded=%d renders=%d, want 1/2/1", ok, quota, fj.calls.Load())
+	}
+}
+
+func TestQueuedAsyncJobsAreCapped(t *testing.T) {
+	api, _, fj := quotaAsyncSetup(t, auth.Plan{RatePerMinute: 1000, MaxConcurrency: 1})
+	fj.delay = 300 * time.Millisecond
+	accepted, refused := 0, 0
+	for i := 0; i < 8; i++ {
+		rec := get(api, "/v1/take?async=true&url=https%3A%2F%2Fexample.com%2F"+strconv.Itoa(i), "X-Access-Key", "ak_demo")
+		switch {
+		case rec.Code == 202:
+			accepted++
+		case rec.Code == 429 && errCode(t, rec) == "rate_limited":
+			refused++
+		default:
+			t.Fatalf("job %d: %d %s", i, rec.Code, rec.Body)
+		}
+	}
+	if accepted != 4 || refused != 4 {
+		t.Fatalf("accepted=%d refused=%d, want 4/4 (4 x max_concurrency)", accepted, refused)
+	}
+}
+
+func TestFinishedJobDropsSensitiveOptions(t *testing.T) {
+	api, mj, _ := quotaAsyncSetup(t, auth.Plan{RatePerMinute: 100000, MonthlyQuota: 100, MaxConcurrency: 2})
+	rec := post(api, "/v1/take", `{"async":true,"url":"https://example.com/path?token=secret","headers":{"Authorization":"Bearer xyz"}}`, "X-Access-Key", "ak_demo")
+	if rec.Code != 202 {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	id := jobBody(t, rec)["job_id"].(string)
+	waitFor(t, "job to finish", func() bool {
+		mj.mu.Lock()
+		defer mj.mu.Unlock()
+		return mj.jobs[id].Status == async.Succeeded
+	})
+	waitFor(t, "options to be scrubbed", func() bool {
+		mj.mu.Lock()
+		defer mj.mu.Unlock()
+		_, ok := mj.jobs[id].Options["_cache_key"]
+		return ok
+	})
+	mj.mu.Lock()
+	raw, _ := json.Marshal(mj.jobs[id].Options)
+	mj.mu.Unlock()
+	for _, leak := range []string{"secret", "Bearer", "headers", "/path"} {
+		if strings.Contains(string(raw), leak) {
+			t.Fatalf("scrubbed options still contain %q: %s", leak, raw)
+		}
+	}
+	if b := jobBody(t, get(api, "/v1/jobs/"+id, "X-Access-Key", "ak_demo")); b["status"] != "succeeded" {
+		t.Fatalf("job unreadable after scrubbing: %v", b)
+	}
+}
+
+func TestResumeFailsStaleJobs(t *testing.T) {
+	api, mj, fj := quotaAsyncSetup(t, auth.Plan{RatePerMinute: 100000, MonthlyQuota: 100, MaxConcurrency: 2})
+	mj.mu.Lock()
+	mj.jobs["old"] = &async.Job{ID: "old", UserID: "u1", APIKeyID: "k1", Status: async.Running, CreatedAt: time.Now().Add(-2 * time.Hour), Options: map[string]any{"url": "https://example.com"}}
+	mj.mu.Unlock()
+	api.Resume(context.Background())
+	api.Wait()
+	b := jobBody(t, get(api, "/v1/jobs/old", "X-Access-Key", "ak_demo"))
+	e, _ := b["error"].(map[string]any)
+	if b["status"] != "failed" || e["code"] != "render_timeout" || fj.calls.Load() != 0 {
+		t.Fatalf("stale job: %v (renders=%d)", b, fj.calls.Load())
 	}
 }

@@ -7,6 +7,11 @@ export interface RenderOutput {
   readonly bytes: Buffer;
   readonly mime: string;
   readonly timings: Record<string, number>;
+  /**
+   * True when the time budget cut the settle or lazy-load step short, so the image may show a
+   * preloader or an unloaded section. Such a render is stored with `ttl=0` and never served from cache.
+   */
+  readonly truncated?: boolean;
 }
 
 /** Renders a job under the network guard. Chromium is the only implementation (ADR 0007); the interface lets tests fake it. */

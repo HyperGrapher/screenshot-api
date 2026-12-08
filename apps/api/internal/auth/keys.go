@@ -41,35 +41,75 @@ type entry struct {
 	expires time.Time
 }
 
-// KeyCache caches lookups (including misses) for ttl and collapses concurrent loads.
+const (
+	// maxCachedHits and maxCachedMisses bound memory: unknown keys are attacker-controlled input.
+	maxCachedHits   = 10_000
+	maxCachedMisses = 10_000
+	maxKeyLen       = 64
+	loadTimeout     = 5 * time.Second
+)
+
+// ValidAccessKey reports whether s has the shape the dashboard generates (`ak_` + hex, see
+// apps/web/src/server/routers/keys.ts); anything else is rejected without a lookup. The check is
+// deliberately a little looser than the generator so seeded keys such as ak_demo still pass.
+func ValidAccessKey(s string) bool {
+	if len(s) < 4 || len(s) > maxKeyLen || s[:3] != "ak_" {
+		return false
+	}
+	for i := 3; i < len(s); i++ {
+		c := s[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// KeyCache caches lookups (including misses) for ttl and collapses concurrent loads. Hits and
+// misses live in separate size-capped maps.
 type KeyCache struct {
-	load  Loader
-	ttl   time.Duration
-	now   func() time.Time
-	mu    sync.RWMutex
-	items map[string]entry
-	group singleflight.Group
+	load    Loader
+	ttl     time.Duration
+	now     func() time.Time
+	mu      sync.RWMutex
+	items   map[string]entry
+	misses  map[string]entry
+	maxHits int
+	maxMiss int
+	group   singleflight.Group
 }
 
 // NewKeyCache returns a cache backed by load.
 func NewKeyCache(load Loader, ttl time.Duration) *KeyCache {
-	return &KeyCache{load: load, ttl: ttl, now: time.Now, items: map[string]entry{}}
+	return &KeyCache{
+		load: load, ttl: ttl, now: time.Now,
+		items: map[string]entry{}, misses: map[string]entry{},
+		maxHits: maxCachedHits, maxMiss: maxCachedMisses,
+	}
 }
 
 // Lookup returns the key for accessKey, or ErrNotFound.
 func (c *KeyCache) Lookup(ctx context.Context, accessKey string) (Key, error) {
+	if !ValidAccessKey(accessKey) {
+		return Key{}, ErrNotFound
+	}
 	c.mu.RLock()
 	e, ok := c.items[accessKey]
+	m, missed := c.misses[accessKey]
 	c.mu.RUnlock()
-	if ok && c.now().Before(e.expires) {
-		if e.missing {
-			return Key{}, ErrNotFound
-		}
+	now := c.now()
+	if ok && now.Before(e.expires) {
 		return e.key, nil
+	}
+	if missed && now.Before(m.expires) {
+		return Key{}, ErrNotFound
 	}
 
 	v, err, _ := c.group.Do(accessKey, func() (any, error) {
-		k, err := c.load(ctx, accessKey)
+		// Detached from the first caller: if it disconnects, the others still need the answer.
+		lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), loadTimeout)
+		defer cancel()
+		k, err := c.load(lctx, accessKey)
 		switch {
 		case errors.Is(err, ErrNotFound):
 			c.store(accessKey, entry{missing: true})
@@ -87,8 +127,36 @@ func (c *KeyCache) Lookup(ctx context.Context, accessKey string) (Key, error) {
 }
 
 func (c *KeyCache) store(accessKey string, e entry) {
-	e.expires = c.now().Add(c.ttl)
+	now := c.now()
+	e.expires = now.Add(c.ttl)
 	c.mu.Lock()
-	c.items[accessKey] = e
-	c.mu.Unlock()
+	defer c.mu.Unlock()
+	if e.missing {
+		delete(c.items, accessKey)
+		insertBounded(c.misses, accessKey, e, c.maxMiss, now)
+		return
+	}
+	delete(c.misses, accessKey)
+	insertBounded(c.items, accessKey, e, c.maxHits, now)
+}
+
+// insertBounded adds to m. When m is full it drops expired entries and, if that is not enough, a tenth
+// of the rest at random, so the cost of eviction is amortised over many inserts.
+func insertBounded(m map[string]entry, k string, e entry, limit int, now time.Time) {
+	if _, exists := m[k]; !exists && len(m) >= limit {
+		for key, old := range m {
+			if !now.Before(old.expires) {
+				delete(m, key)
+			}
+		}
+		drop := len(m) - limit + max(limit/10, 1)
+		for key := range m {
+			if drop <= 0 {
+				break
+			}
+			delete(m, key)
+			drop--
+		}
+	}
+	m[k] = e
 }

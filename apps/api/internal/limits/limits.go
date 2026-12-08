@@ -33,9 +33,10 @@ type bucket struct {
 }
 
 type counter struct {
-	loaded bool
-	base   Usage // persisted in the database when first seen
-	local  Usage // counted here since (flushed or not)
+	loaded   bool
+	loadedAt time.Time
+	base     Usage // persisted in the database when first seen
+	local    Usage // counted here since (flushed or not)
 	// pending is what Flush still has to write.
 	pending Usage
 }
@@ -44,15 +45,20 @@ type counter struct {
 type Limits struct {
 	store Store
 	now   func() time.Time
+	// ReloadAfter re-reads a user's persisted usage this long after it was loaded (only once
+	// everything counted here is flushed), so an external reset reaches the running process.
+	// Zero disables it.
+	ReloadAfter time.Duration
 
 	mu       sync.Mutex
+	queued   map[string]int
 	buckets  map[string]*bucket
 	counters map[string]*counter
 }
 
 // New returns a Limits backed by store. store may be nil (counts stay in memory).
 func New(store Store) *Limits {
-	return &Limits{store: store, now: time.Now, buckets: map[string]*bucket{}, counters: map[string]*counter{}}
+	return &Limits{store: store, now: time.Now, queued: map[string]int{}, buckets: map[string]*bucket{}, counters: map[string]*counter{}}
 }
 
 // Allow takes one token from the user's bucket. The bucket holds one minute's worth of requests and
@@ -107,11 +113,37 @@ func (l *Limits) Acquire(userID string, p auth.Plan) (release func(), ok bool) {
 	}, true
 }
 
+// asyncQueueFactor bounds the async jobs a user may have accepted and not yet finished, as a
+// multiple of their concurrency: every one of them is a goroutine waiting for a slot.
+const asyncQueueFactor = 4
+
+// QueueAsync reserves a place for an accepted async job; call the returned func once when the job
+// has finished. It refuses beyond 4 x max concurrency queued or running jobs per user.
+func (l *Limits) QueueAsync(userID string, p auth.Plan) (release func(), ok bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if p.MaxConcurrency > 0 && l.queued[userID] >= asyncQueueFactor*p.MaxConcurrency {
+		return nil, false
+	}
+	l.queued[userID]++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			l.mu.Lock()
+			if l.queued[userID]--; l.queued[userID] <= 0 {
+				delete(l.queued, userID)
+			}
+			l.mu.Unlock()
+		})
+	}, true
+}
+
 func counterKey(userID string, period time.Time) string {
 	return userID + "|" + period.UTC().Format(time.RFC3339)
 }
 
-// counterFor returns the user's counter for the plan period, loading the persisted base once.
+// counterFor returns the user's counter for the plan period, loading the persisted base on first
+// use and re-reading it every ReloadAfter once nothing is waiting to be flushed.
 func (l *Limits) counterFor(ctx context.Context, userID string, p auth.Plan) (*counter, error) {
 	k := counterKey(userID, p.PeriodStart)
 	l.mu.Lock()
@@ -120,20 +152,29 @@ func (l *Limits) counterFor(ctx context.Context, userID string, p auth.Plan) (*c
 		c = &counter{pending: Usage{UserID: userID, PeriodStart: p.PeriodStart}}
 		l.counters[k] = c
 	}
-	loaded := c.loaded
+	stale := c.loaded && l.ReloadAfter > 0 && l.now().Sub(c.loadedAt) > l.ReloadAfter &&
+		c.pending.Renders+c.pending.CacheHits+c.pending.Failures == 0
+	need := !c.loaded || stale
 	l.mu.Unlock()
-	if loaded || l.store == nil {
+	if !need || l.store == nil {
 		return c, nil
 	}
 	n, err := l.store.Load(ctx, userID, p.PeriodStart)
 	if err != nil {
+		if stale {
+			return c, nil // keep counting on what is already in memory
+		}
 		return nil, err
 	}
 	l.mu.Lock()
-	if !c.loaded {
-		c.loaded, c.base = true, n
+	defer l.mu.Unlock()
+	switch {
+	case !c.loaded:
+		c.loaded, c.base, c.loadedAt = true, n, l.now()
+	case c.pending.Renders+c.pending.CacheHits+c.pending.Failures == 0:
+		// Everything counted here is in the database, so the database's number is the whole truth.
+		c.base, c.local, c.loadedAt = n, Usage{}, l.now()
 	}
-	l.mu.Unlock()
 	return c, nil
 }
 
@@ -211,7 +252,9 @@ func (l *Limits) Flush(ctx context.Context) {
 	var batch []*counter
 	var sums []Usage
 	for _, c := range l.counters {
-		if c.pending.Renders+c.pending.CacheHits+c.pending.Failures == 0 {
+		// A counter whose first load failed keeps its increments: the base read later will not
+		// include them, and writing them now would count them twice.
+		if !c.loaded || c.pending.Renders+c.pending.CacheHits+c.pending.Failures == 0 {
 			continue
 		}
 		batch = append(batch, c)
@@ -231,6 +274,9 @@ func (l *Limits) Flush(ctx context.Context) {
 	}
 }
 
+// finalFlushTimeout bounds the last flush at shutdown.
+const finalFlushTimeout = 5 * time.Second
+
 // Run flushes every interval until ctx ends, then once more.
 func (l *Limits) Run(ctx context.Context, interval time.Duration) {
 	t := time.NewTicker(interval)
@@ -238,7 +284,10 @@ func (l *Limits) Run(ctx context.Context, interval time.Duration) {
 	for {
 		select {
 		case <-ctx.Done():
-			l.Flush(context.Background())
+			// The caller's context is gone; a database that is down must not hang the exit.
+			fctx, cancel := context.WithTimeout(context.Background(), finalFlushTimeout)
+			l.Flush(fctx)
+			cancel()
 			return
 		case <-t.C:
 			l.Flush(ctx)

@@ -2,9 +2,12 @@ package options
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"net/url"
 	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -260,5 +263,48 @@ func TestStoragePathRules(t *testing.T) {
 	}
 	if _, err := FromJSON(map[string]any{"url": "https://example.com", "storage_path": "x.png"}); err == nil {
 		t.Error("storage_path without storage must be rejected")
+	}
+}
+
+// TestSharedOptionCases runs testdata/option-cases.json, which the Zod schema test also runs.
+func TestSharedOptionCases(t *testing.T) {
+	raw, err := os.ReadFile("../../../../testdata/option-cases.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Name  string         `json:"name"`
+		Input map[string]any `json:"input"`
+		Valid bool           `json:"valid"`
+	}
+	if err := json.Unmarshal(raw, &cases); err != nil {
+		t.Fatal(err)
+	}
+	longRe := regexp.MustCompile(`\{\{long:(\d+)\}\}`)
+	headersRe := regexp.MustCompile(`^\{\{headers:(\d+)\}\}$`)
+	for _, c := range cases {
+		t.Run(c.Name, func(t *testing.T) {
+			in := map[string]any{}
+			for k, v := range c.Input {
+				if s, ok := v.(string); ok {
+					if m := headersRe.FindStringSubmatch(s); m != nil {
+						n, _ := strconv.Atoi(m[1])
+						h := map[string]any{}
+						for i := range n {
+							h["X-H"+strconv.Itoa(i)] = "v"
+						}
+						v = h
+					} else if m := longRe.FindStringSubmatch(s); m != nil {
+						n, _ := strconv.Atoi(m[1])
+						v = longRe.ReplaceAllString(s, strings.Repeat("a", n))
+					}
+				}
+				in[k] = v
+			}
+			_, err := FromJSON(in)
+			if (err == nil) != c.Valid {
+				t.Fatalf("valid=%v but FromJSON returned %v", c.Valid, err)
+			}
+		})
 	}
 }

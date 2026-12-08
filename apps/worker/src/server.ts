@@ -60,9 +60,17 @@ async function readBody(req: IncomingMessage): Promise<string | undefined> {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-export function createWorkerServer(deps: ServerDeps): Server {
+/** The HTTP server plus a way to stop accepting work and wait for what is running. */
+export type WorkerServer = Server & {
+  /** Refuse new renders (429) and resolve when none is running, or after `timeoutMs`. */
+  drain(timeoutMs: number): Promise<void>;
+};
+
+export function createWorkerServer(deps: ServerDeps): WorkerServer {
   const log = deps.log ?? (() => {});
   let inFlight = 0;
+  let draining = false;
+  let idle: (() => void) | undefined;
 
   const render = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     if (!authorized(req.headers.authorization, deps.token)) {
@@ -76,14 +84,20 @@ export function createWorkerServer(deps: ServerDeps): Server {
     } catch {
       return fail(res, 'invalid_options', 'The job is not valid JSON.');
     }
-    if (!parsed.success) return fail(res, 'invalid_options', 'The job is invalid.');
+    if (!parsed.success) {
+      const why = parsed.error.issues
+        .slice(0, 5)
+        .map((i) => `${i.path.join('.') || '(job)'}: ${i.message}`)
+        .join('; ');
+      return fail(res, 'invalid_options', `The job is invalid. ${why}`);
+    }
     const job = parsed.data;
 
     const remainingMs = Date.parse(job.deadline) - Date.now();
     if (remainingMs <= 0) return fail(res, 'render_timeout', 'The job deadline has passed.');
 
     // Capacity: refuse instead of queueing; the API's dispatcher retries until the deadline.
-    if (inFlight >= deps.concurrency)
+    if (draining || inFlight >= deps.concurrency)
       return send(res, 429, { error: { code: 'render_capacity_exceeded', message: 'busy' } });
     inFlight++;
     const started = performance.now();
@@ -117,10 +131,24 @@ export function createWorkerServer(deps: ServerDeps): Server {
         throw e;
       });
       const uploadStart = performance.now();
-      await deps.store.put(job.object_key, out.bytes, {
-        contentType: out.mime,
-        ttlSeconds: job.ttl_seconds,
-      });
+      try {
+        await deps.store.put(job.object_key, out.bytes, {
+          contentType: out.mime,
+          // ttl=0 marks a render cut short by its time budget: the API never serves it from cache.
+          ttlSeconds: out.truncated ? 0 : job.ttl_seconds,
+          // Bounded by the job's own deadline (plus grace), so a stalled store cannot pin the slot.
+          signal: AbortSignal.timeout(
+            Math.max(5_000, Date.parse(job.deadline) - Date.now() + 5_000),
+          ),
+        });
+      } catch (e) {
+        // Not the customer's fault and not final: a 503 without an error code is retried by the API.
+        failSpan(span, 'storage_unavailable');
+        span.end();
+        recordRender('error', performance.now() - started);
+        log('upload failed', { job_id: job.job_id, trace_id: traceId, err: String(e) });
+        return send(res, 503, { status: 'storage_unavailable' });
+      }
       const result: RenderResult = {
         key: job.object_key,
         size: out.bytes.length,
@@ -156,14 +184,16 @@ export function createWorkerServer(deps: ServerDeps): Server {
       return fail(res, 'internal_error', 'The render failed.');
     } finally {
       inFlight--;
+      if (inFlight === 0) idle?.();
     }
   };
 
-  return createServer((req, res) => {
+  const server = createServer((req, res) => {
     const url = req.url?.split('?')[0];
     if (req.method === 'GET' && url === '/healthz') {
-      return send(res, deps.engine.healthy() ? 200 : 503, {
-        status: deps.engine.healthy() ? 'ok' : 'unhealthy',
+      const healthy = deps.engine.healthy() && !draining;
+      return send(res, healthy ? 200 : 503, {
+        status: healthy ? 'ok' : draining ? 'draining' : 'unhealthy',
       });
     }
     if (req.method === 'POST' && url === '/render') {
@@ -174,5 +204,18 @@ export function createWorkerServer(deps: ServerDeps): Server {
       return;
     }
     send(res, 404, { error: { code: 'internal_error', message: 'not found' } });
+  });
+  return Object.assign(server, {
+    drain(timeoutMs: number): Promise<void> {
+      draining = true;
+      if (inFlight === 0) return Promise.resolve();
+      return new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, timeoutMs);
+        idle = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+      });
+    },
   });
 }

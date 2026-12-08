@@ -4,8 +4,11 @@ import type { RenderOptions, ScreenshotClient } from '@repo/sdk-node';
 import { ScreenshotError } from '@repo/sdk-node';
 import { z } from 'zod';
 
-/** Images go into the agent's context, so keep them small: JPEG, at most this wide. */
+/** Images go into the agent's context, so keep them small: JPEG, rendered at a viewport at most this wide. */
 export const MAX_WIDTH = 1280;
+
+/** Renders larger than this come back as a link only: base64 in an image block can overflow a client's limits. */
+export const MAX_INLINE_BYTES = 1_500_000;
 
 /** The slice of the SDK the tools use (lets tests pass a fake). */
 export type Renderer = Pick<ScreenshotClient, 'take' | 'takeJson'>;
@@ -59,13 +62,23 @@ async function shoot(client: Renderer, options: RenderOptions): Promise<CallTool
     };
     // Same options both times, so the second call is a cache hit: one render in total.
     const link = await client.takeJson(opts);
+    if (link.size > MAX_INLINE_BYTES) {
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `Screenshot rendered (${link.size} bytes) but too large to return inline (limit ${MAX_INLINE_BYTES}). Download: ${link.url} (expires ${link.expires_at}). Try without full_page, or capture a smaller region.`,
+          },
+        ],
+      };
+    }
     const bytes = await client.take(opts);
     return {
       content: [
         { type: 'image', data: bytes.toString('base64'), mimeType: 'image/jpeg' },
         {
           type: 'text',
-          text: `Screenshot (${link.size} bytes, JPEG ≤${MAX_WIDTH}px wide${link.cache_hit ? ', cached' : ''}). Download: ${link.url} (expires ${link.expires_at})`,
+          text: `Screenshot (${link.size} bytes, JPEG, rendered at ≤${MAX_WIDTH}px viewport width${link.cache_hit ? ', cached' : ''}). Download: ${link.url} (expires ${link.expires_at})`,
         },
       ],
     };

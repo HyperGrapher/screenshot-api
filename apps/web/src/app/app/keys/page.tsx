@@ -21,6 +21,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { toast } from 'sonner';
+import { QueryState } from '@/components/query-state';
 import { fmtDate } from '@/lib/format';
 import { useTRPC } from '@/lib/trpc';
 
@@ -42,13 +43,19 @@ export default function KeysPage() {
       onError: (e) => toast.error(e.message),
     }),
   );
-  const rename = useMutation(trpc.keys.rename.mutationOptions({ onSuccess: refresh }));
+  const rename = useMutation(
+    trpc.keys.rename.mutationOptions({
+      onSuccess: refresh,
+      onError: (e) => toast.error(e.message),
+    }),
+  );
   const revoke = useMutation(
     trpc.keys.revoke.mutationOptions({
       onSuccess: () => {
         toast.success('Key revoked');
         refresh();
       },
+      onError: (e) => toast.error(e.message),
     }),
   );
 
@@ -102,53 +109,60 @@ export default function KeysPage() {
         </Button>
       </form>
 
-      <Table>
-        <TableHeader>
-          <TableRow>
-            <TableHead>Name</TableHead>
-            <TableHead>Access key</TableHead>
-            <TableHead>Secret</TableHead>
-            <TableHead>Last used</TableHead>
-            <TableHead />
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {(list.data ?? []).map((k) => (
-            <TableRow key={k.id}>
-              <TableCell>
-                <button
-                  type="button"
-                  className="hover:underline"
-                  onClick={() => {
-                    const n = window.prompt('Rename key', k.name);
-                    if (n?.trim()) rename.mutate({ id: k.id, name: n });
-                  }}
-                >
-                  {k.name}
-                </button>{' '}
-                {k.revokedAt && <Badge variant="destructive">revoked</Badge>}
-              </TableCell>
-              <TableCell className="font-mono text-xs">{k.accessKey}</TableCell>
-              <TableCell className="font-mono text-xs">…{k.last4}</TableCell>
-              <TableCell>{fmtDate(k.lastUsedAt)}</TableCell>
-              <TableCell className="text-right">
-                {!k.revokedAt && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() =>
-                      window.confirm(`Revoke "${k.name}"? Requests using it stop working.`) &&
-                      revoke.mutate({ id: k.id })
-                    }
-                  >
-                    Revoke
-                  </Button>
-                )}
-              </TableCell>
+      <QueryState
+        query={list}
+        isEmpty={list.data?.length === 0}
+        empty="No keys yet. Create one above to start rendering."
+      >
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Name</TableHead>
+              <TableHead>Access key</TableHead>
+              <TableHead>Secret</TableHead>
+              <TableHead>Last used</TableHead>
+              <TableHead />
             </TableRow>
-          ))}
-        </TableBody>
-      </Table>
+          </TableHeader>
+          <TableBody>
+            {(list.data ?? []).map((k) => (
+              <TableRow key={k.id}>
+                <TableCell>
+                  <button
+                    type="button"
+                    className="hover:underline"
+                    onClick={() => {
+                      const n = window.prompt('Rename key', k.name);
+                      if (n?.trim()) rename.mutate({ id: k.id, name: n });
+                    }}
+                  >
+                    {k.name}
+                  </button>{' '}
+                  {k.revokedAt && <Badge variant="destructive">revoked</Badge>}
+                </TableCell>
+                <TableCell className="font-mono text-xs">{k.accessKey}</TableCell>
+                <TableCell className="font-mono text-xs">…{k.last4}</TableCell>
+                <TableCell>{fmtDate(k.lastUsedAt)}</TableCell>
+                <TableCell className="text-right">
+                  {!k.revokedAt && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={revoke.isPending}
+                      onClick={() =>
+                        window.confirm(`Revoke "${k.name}"? Requests using it stop working.`) &&
+                        revoke.mutate({ id: k.id })
+                      }
+                    >
+                      Revoke
+                    </Button>
+                  )}
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </QueryState>
     </div>
   );
 }

@@ -23,6 +23,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useForm } from 'react-hook-form';
 import { toast } from 'sonner';
 import { z } from 'zod';
+import { QueryState } from '@/components/query-state';
 import { useTRPC } from '@/lib/trpc';
 
 const schema = z.object({
@@ -61,13 +62,29 @@ export default function StoragePage() {
       onError: (e) => toast.error(e.message),
     }),
   );
-  const remove = useMutation(trpc.storage.remove.mutationOptions({ onSuccess: refresh }));
+  const remove = useMutation(
+    trpc.storage.remove.mutationOptions({
+      onSuccess: refresh,
+      onError: (e) => toast.error(e.message),
+    }),
+  );
   const { errors } = form.formState;
   const field = (name: keyof Values, label: string, type = 'text') => (
     <div className="grid gap-1.5">
       <Label htmlFor={name}>{label}</Label>
-      <Input id={name} type={type} autoComplete="off" {...form.register(name)} />
-      {errors[name] && <p className="text-destructive text-xs">{errors[name]?.message}</p>}
+      <Input
+        id={name}
+        type={type}
+        autoComplete="off"
+        aria-invalid={!!errors[name]}
+        aria-describedby={errors[name] ? `${name}-error` : undefined}
+        {...form.register(name)}
+      />
+      {errors[name] && (
+        <p id={`${name}-error`} className="text-destructive text-xs">
+          {errors[name]?.message}
+        </p>
+      )}
     </div>
   );
 
@@ -107,38 +124,41 @@ export default function StoragePage() {
         </CardContent>
       </Card>
 
-      <Table>
-        <TableHeader>
-          <TableRow>
-            <TableHead>
-              ID (use as <code>storage</code>)
-            </TableHead>
-            <TableHead>Provider</TableHead>
-            <TableHead>Bucket</TableHead>
-            <TableHead />
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {(list.data ?? []).map((t) => (
-            <TableRow key={t.id}>
-              <TableCell className="font-mono text-xs">{t.id}</TableCell>
-              <TableCell>{t.kind}</TableCell>
-              <TableCell>{t.bucket}</TableCell>
-              <TableCell className="text-right">
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() =>
-                    window.confirm('Remove this target?') && remove.mutate({ id: t.id })
-                  }
-                >
-                  Remove
-                </Button>
-              </TableCell>
+      <QueryState query={list} isEmpty={list.data?.length === 0} empty="No storage targets yet.">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>
+                ID (use as <code>storage</code>)
+              </TableHead>
+              <TableHead>Provider</TableHead>
+              <TableHead>Bucket</TableHead>
+              <TableHead />
             </TableRow>
-          ))}
-        </TableBody>
-      </Table>
+          </TableHeader>
+          <TableBody>
+            {(list.data ?? []).map((t) => (
+              <TableRow key={t.id}>
+                <TableCell className="font-mono text-xs">{t.id}</TableCell>
+                <TableCell>{t.kind}</TableCell>
+                <TableCell>{t.bucket}</TableCell>
+                <TableCell className="text-right">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={remove.isPending}
+                    onClick={() =>
+                      window.confirm('Remove this target?') && remove.mutate({ id: t.id })
+                    }
+                  >
+                    Remove
+                  </Button>
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </QueryState>
     </div>
   );
 }
