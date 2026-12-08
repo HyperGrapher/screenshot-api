@@ -60,7 +60,7 @@ Branch `claude/laughing-thompson-n117ee` holds the Spike A and B commits on top 
   - `src/storage.ts` uploads with `@aws-sdk/client-s3` (path-style) and writes the `ttl` metadata the API's cache check reads. Worker env: `CHROME_PATH`, `WORKER_TOKEN`, `WORKER_PORT` (8081), `R2_*`.
   - Job contract lives in `packages/schema/src/job.ts` (`RenderJob`, `RenderResult`, `WorkerError`); the Go structs in `apps/api/internal/jobs` mirror it by hand.
 
-**Phase 1 locally: done.** Verified with real Postgres, embedded NATS, the real worker and Chromium, and `scripts/fake-s3.mjs` standing in for MinIO (this session could not pull container images or run downloaded servers): `curl "localhost:8080/v1/take?url=https://example.com&access_key=demo_access_key" > out.png` gives a 1280×800 PNG; a repeat is `X-Cache: HIT` and byte-identical; 4 concurrent identical requests produce one render; `169.254.169.254` and `localhost` are refused with `blocked_destination`.
+**Phase 1 locally: done.** Verified with real Postgres, embedded NATS, the real worker and Chromium, and `scripts/fake-s3.mjs` standing in for MinIO (this session could not pull container images or run downloaded servers): `curl -H "X-Access-Key: demo_access_key" "localhost:8080/v1/take?url=https://example.com" > out.png` gives a 1280×800 PNG; a repeat is `X-Cache: HIT` and byte-identical; 4 concurrent identical requests produce one render; `169.254.169.254` and `localhost` are refused with `blocked_destination`.
 
 To run it by hand (four terminals; MinIO via compose instead of the stub if Docker works for you):
 
@@ -92,7 +92,7 @@ Note `R2_BUCKET` in this cloud environment is `renders`, so keys come out as `re
 
 ## Phase 1 plan (kept for reference)
 
-Goal (PRD "Build phases"): `curl "$API/v1/take?url=https://example.com&access_key=…" > out.png` works locally, then on Fly.
+Goal (PRD "Build phases"): `curl -H "X-Access-Key: …" "$API/v1/take?url=https://example.com" > out.png` works locally, then on Fly.
 
 1. `packages/schema`: core render options in Zod and error codes; `build` emits JSON Schema (`z.toJSONSchema`) for Go.
 2. `packages/db`: Drizzle tables from PRD "Data model" (better-auth tables, `api_keys`, `plans`, `subscriptions`, `usage_counters`, `requests`, `jobs`), first migration, seed with a demo account and key.
@@ -265,3 +265,6 @@ that is not a full-viewport high-z overlay and pauses longer than ~450 ms can st
 From `docs/CODE_REVIEW.md`: WRK-001 (popups no longer crash the worker; the Go dispatcher stops
 re-sending a job after 3 dropped connections), WRK-003 (per-response and per-job download caps,
 `WORKER_MAX_RESPONSE_BYTES` / `WORKER_MAX_JOB_BYTES`), WRK-002 (egress proxy, ADR 0008).
+API-001 (ADR 0009): an `access_key` in the query string now authenticates only with a valid
+`signature`, only on `GET /v1/take`. POST, jobs and usage accept only `X-Access-Key`. Unsigned
+query-string keys no longer work (owner decision), so old `?access_key=` links stop working.

@@ -141,7 +141,7 @@ func (s *server) finishAsync(ctx context.Context, job async.Job, key auth.Key, r
 func (s *server) getJob(w http.ResponseWriter, r *http.Request) {
 	reqID := newRequestID()
 	log := slog.With("request_id", reqID)
-	key, ok := s.authenticate(w, r, reqID, log)
+	key, ok := s.authenticate(w, r, reqID, log, authHeaderOnly)
 	if !ok {
 		return
 	}
@@ -232,7 +232,7 @@ func (a *API) Wait() { a.s.bg.Wait() }
 func (s *server) getUsage(w http.ResponseWriter, r *http.Request) {
 	reqID := newRequestID()
 	log := slog.With("request_id", reqID)
-	key, ok := s.authenticate(w, r, reqID, log)
+	key, ok := s.authenticate(w, r, reqID, log, authHeaderOnly)
 	if !ok {
 		return
 	}

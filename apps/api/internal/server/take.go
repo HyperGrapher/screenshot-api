@@ -34,21 +34,50 @@ type rendered struct {
 // maxBodyBytes bounds POST /v1/take: html/markdown up to 2 MiB plus injected CSS/JS and JSON overhead.
 const maxBodyBytes = 6 << 20
 
-func (s *server) authenticate(w http.ResponseWriter, r *http.Request, reqID string, log *slog.Logger) (auth.Key, bool) {
+// authMode says where an access key may come from (ADR 0009).
+type authMode int
+
+const (
+	// authTake is GET /v1/take: the key may ride in the query string, but only inside a signed URL.
+	authTake authMode = iota
+	// authHeaderOnly is everything else (POST /v1/take, jobs, usage): the key must be in the
+	// X-Access-Key header. A signature cannot authorize these, because a signed link would then be
+	// able to read the owner's usage and jobs, or carry a body the signature does not cover.
+	authHeaderOnly
+)
+
+func (s *server) authenticate(w http.ResponseWriter, r *http.Request, reqID string, log *slog.Logger, mode authMode) (auth.Key, bool) {
 	q := r.URL.Query()
 	signed := q.Has("signature")
 	accessKey := r.Header.Get("X-Access-Key")
-	if accessKey == "" {
-		accessKey = q.Get("access_key")
-	}
-	if accessKey == "" {
-		writeError(w, reqID, "missing_access_key", "Provide an access key via the X-Access-Key header or access_key parameter.", nil)
-		return auth.Key{}, false
-	}
-	// A signed URL must name its key inside the signed parameters.
-	if signed && q.Get("access_key") != accessKey {
-		writeError(w, reqID, "invalid_signature", "The signature does not match the request.", nil)
-		return auth.Key{}, false
+	if mode == authHeaderOnly {
+		if signed {
+			writeError(w, reqID, "invalid_options", "This endpoint does not accept signed URLs. Send the access key in the X-Access-Key header.", nil)
+			return auth.Key{}, false
+		}
+		if accessKey == "" {
+			writeError(w, reqID, "missing_access_key", "Provide the access key in the X-Access-Key header.", nil)
+			return auth.Key{}, false
+		}
+	} else {
+		if accessKey == "" {
+			accessKey = q.Get("access_key")
+		}
+		if accessKey == "" {
+			writeError(w, reqID, "missing_access_key", "Provide an access key via the X-Access-Key header, or a signed URL.", nil)
+			return auth.Key{}, false
+		}
+		// The access key is public (it sits in shared links), so in the query string it proves
+		// nothing without the signature.
+		if r.Header.Get("X-Access-Key") == "" && !signed {
+			writeError(w, reqID, "invalid_signature", "A request that carries the access key in the query string must be signed.", nil)
+			return auth.Key{}, false
+		}
+		// A signed URL must name its key inside the signed parameters.
+		if signed && q.Get("access_key") != accessKey {
+			writeError(w, reqID, "invalid_signature", "The signature does not match the request.", nil)
+			return auth.Key{}, false
+		}
 	}
 	key, err := s.Keys.Lookup(r.Context(), accessKey)
 	if errors.Is(err, auth.ErrNotFound) {
@@ -60,7 +89,7 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request, reqID stri
 		writeError(w, reqID, "internal_error", "Could not verify the access key.", nil)
 		return auth.Key{}, false
 	}
-	if signed {
+	if mode == authTake && signed {
 		if !signing.Verify(key.Secret, q) {
 			writeError(w, reqID, "invalid_signature", "The signature does not match the request.", nil)
 			return auth.Key{}, false
@@ -78,12 +107,12 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request, reqID stri
 
 // takeGET handles GET /v1/take: options come from the query string.
 func (s *server) takeGET(w http.ResponseWriter, r *http.Request) {
-	s.take(w, r, func() (options.Options, error) { return options.FromQuery(r.URL.Query()) })
+	s.take(w, r, authTake, func() (options.Options, error) { return options.FromQuery(r.URL.Query()) })
 }
 
 // takePOST handles POST /v1/take: options come from a JSON body (html, markdown, headers, cookies, long CSS/JS).
 func (s *server) takePOST(w http.ResponseWriter, r *http.Request) {
-	s.take(w, r, func() (options.Options, error) {
+	s.take(w, r, authHeaderOnly, func() (options.Options, error) {
 		var in map[string]any
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
 		if err := dec.Decode(&in); err != nil {
@@ -101,13 +130,13 @@ func (s *server) takePOST(w http.ResponseWriter, r *http.Request) {
 }
 
 // take authenticates, validates, checks the cache, renders (sharing identical in-flight renders) and responds.
-func (s *server) take(w http.ResponseWriter, r *http.Request, parse func() (options.Options, error)) {
+func (s *server) take(w http.ResponseWriter, r *http.Request, mode authMode, parse func() (options.Options, error)) {
 	reqID := newRequestID()
 	log := slog.With("request_id", reqID)
 
 	ctx := r.Context()
 	_, authSpan := telemetry.Start(ctx, "auth")
-	key, ok := s.authenticate(w, r, reqID, log)
+	key, ok := s.authenticate(w, r, reqID, log, mode)
 	authSpan.End()
 	if !ok {
 		return
