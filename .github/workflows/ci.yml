@@ -16,49 +16,89 @@ jobs:
   js:
     name: JS (lint, typecheck, test)
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      # Scratch database for the Postgres-backed tests (reset, authz). Migrations are applied below.
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: screenshot
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
     env:
       # Playwright never downloads browsers; the worker uses the runner's Chrome.
       CHROME_PATH: /usr/bin/google-chrome
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/screenshot
       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
       NEXT_TELEMETRY_DISABLED: "1"
     steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm typecheck
+      - run: pnpm --filter @repo/db migrate
       - run: pnpm test
+      # Generated files must match their sources: regenerate, then fail on any diff.
+      - name: Generated artifacts are committed
+        run: |
+          pnpm --filter @repo/schema build
+          git diff --exit-code -- packages/schema/generated sdks/python/src/screenshot_api/models.py
+      - name: Migrations are in sync with the Drizzle schema
+        run: pnpm --filter @repo/db exec drizzle-kit check
 
   go:
     name: Go (vet, test)
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CI: "true"
     defaults:
       run:
         working-directory: apps/api
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: apps/api/go.mod
           cache-dependency-path: apps/api/go.sum
+      # TestDecryptMatchesTypeScript runs the real crypto.ts, so it needs node and the db package deps.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          package_json_file: package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile --filter @repo/db...
+        working-directory: .
       - name: gofmt
         run: test -z "$(gofmt -l . | tee /dev/stderr)"
       - run: go vet ./...
-      - run: go test ./...
+      - run: go test -race ./...
+      - name: Generated code is committed
+        run: |
+          go tool sqlc diff
+          go generate ./internal/options ./internal/apierr
+          git diff --exit-code -- internal/options/schema internal/apierr/error-codes.json
 
   python:
     name: Python (ruff, pytest)
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: sdks/python
     steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
         with:
           working-directory: sdks/python
           enable-cache: true
