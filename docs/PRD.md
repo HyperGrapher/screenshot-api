@@ -199,7 +199,7 @@ SSRF is the top risk: users choose the URL and the browser runs inside our netwo
 
 **SSRF guard (worker)**
 
-- Intercept all requests with Playwright `route('**/*')`; WebSockets and service workers disabled.
+- Intercept all requests with Playwright `route('**/*')`; service workers are blocked. WebSockets, prefetch and WebRTC never reach `route()`, so every context also sends its traffic through a per-job egress proxy that dials only guard-vetted addresses (ADR 0008).
 - Allow only `http:` and `https:` (plus `data:` and `blob:` for subresources). Block `file:`, `chrome:`, `view-source:`, `ftp:`.
 - Resolve the hostname and block if any resolved address is private, loopback, link-local, multicast or reserved: `10/8`, `172.16/12`, `192.168/16`, `127/8`, `169.254/16`, `100.64/10`, `0/8`, `::1`, `fc00::/7` (includes Fly's `fdaa::/16`), `fe80::/10`.
 - Pin the resolved IP for the request so a second DNS answer cannot rebind it.

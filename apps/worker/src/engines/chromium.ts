@@ -5,9 +5,21 @@ import type { Browser } from 'playwright-core';
 import { launchBrowser, newContext } from '../browser';
 import { capture } from '../capture';
 import { contextOptions } from '../capture/context-options';
+import { startEgressProxy } from '../egress-proxy';
 import type { RenderEngine } from '../engine';
 import { RenderError } from '../errors';
 import { createFetcher } from '../pinned-fetch';
+
+/**
+ * Chrome flags that close the gaps `route()` leaves (docs/adr/0008-egress-proxy.md): WebRTC may not
+ * use UDP outside the proxy, and Chrome's own prefetching and DNS prefetch are off.
+ */
+const BROWSER_ARGS = [
+  '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+  '--webrtc-ip-handling-policy=disable_non_proxied_udp',
+  '--disable-features=NetworkPrediction',
+  '--dns-prefetch-disable',
+];
 
 export interface ChromiumOptions {
   readonly executablePath: string;
@@ -56,7 +68,7 @@ export function createChromiumEngine(opts: ChromiumOptions): RenderEngine {
       if (browserScope) await Effect.runPromise(Scope.close(browserScope, Exit.void));
       browserScope = await Effect.runPromise(Scope.make());
       const b = await Effect.runPromise(
-        launchBrowser(opts.executablePath).pipe(Scope.provide(browserScope)),
+        launchBrowser(opts.executablePath, BROWSER_ARGS).pipe(Scope.provide(browserScope)),
       );
       b.on('disconnected', () => log('chromium disconnected'));
       browser = b;
@@ -97,7 +109,15 @@ export function createChromiumEngine(opts: ChromiumOptions): RenderEngine {
             ),
             (f) => Effect.promise(() => f.close()),
           );
-          const context = yield* newContext(b, contextOptions(o)).pipe(
+          // Everything that bypasses route() (WebSockets, prefetch, WebRTC) goes through the guard.
+          const egress = yield* Effect.acquireRelease(
+            Effect.promise(() => startEgressProxy(guard)),
+            (p) => Effect.promise(() => p.close()),
+          );
+          const context = yield* newContext(b, {
+            ...contextOptions(o),
+            proxy: { server: `http://127.0.0.1:${egress.port}` },
+          }).pipe(
             Effect.mapError((e) => new RenderError('internal_error', e.message, { cause: e })),
           );
           return yield* Effect.tryPromise({

@@ -15,6 +15,8 @@ describe('loadConfig', () => {
       concurrency: 1,
       port: 8081,
       workerToken: 'tok',
+      maxResponseBytes: 25 * 1024 * 1024,
+      maxJobBytes: 100 * 1024 * 1024,
       storage: {
         endpoint: 'http://localhost:9000',
         accessKeyId: 'id',
@@ -23,6 +25,11 @@ describe('loadConfig', () => {
         region: 'auto',
       },
     });
+  });
+
+  it('rejects non-positive download limits', () => {
+    expect(() => loadConfig({ ...base, WORKER_MAX_RESPONSE_BYTES: '0' })).toThrow(ConfigError);
+    expect(() => loadConfig({ ...base, WORKER_MAX_JOB_BYTES: 'lots' })).toThrow(ConfigError);
   });
 
   it.each(['CHROME_PATH', 'WORKER_TOKEN', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY'])(

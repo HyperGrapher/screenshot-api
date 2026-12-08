@@ -238,7 +238,7 @@ Phase 4 is complete (done-criteria: 20 concurrent identical requests = 1 render;
 
 - **Obscura cancelled** (ADR 0007). Gone: the `engine` option, `option_not_supported_by_engine`, the engine in the cache key and metrics, `requests.engine` (migration `0002`: **run `pnpm --filter @repo/db migrate`**), the playground engine select (compare now means blocking on/off) and the Obscura spike. Earlier sections that mention Obscura are history.
 - **IP pinning done** (ADR 0005 update). The guard route fetches through `apps/worker/src/pinned-fetch.ts` (undici); the socket lookup calls `guard.resolvePinned` at connect time, so the connection only goes to vetted addresses. A rebinding resolver test and a "cookies set by responses survive" test were added. Verified against real HTTPS sites (example.com, Wikipedia, GitHub) and `169.254.169.254` is still refused.
-- Still open from the security list: WebSockets are not routed by Playwright's `route` (unchanged).
+- WebSockets, prefetch and WebRTC are covered by the per-job egress proxy (ADR 0008).
 
 
 ## Waiting for the page to be ready (`wait_until_stable`)
@@ -258,3 +258,10 @@ Cost: static pages add ~1 s (500 ms network idle plus the still-frame window). S
 in traces (`settle_ms`). `pngjs` is now a runtime dependency of the worker. Known limits: a loader
 that is not a full-viewport high-z overlay and pauses longer than ~450 ms can still be captured;
 `delay` remains the escape hatch. Tests: `capture/features.test.ts` (`wait_until_stable`).
+
+
+## Code review fixes (critical and high)
+
+From `docs/CODE_REVIEW.md`: WRK-001 (popups no longer crash the worker; the Go dispatcher stops
+re-sending a job after 3 dropped connections), WRK-003 (per-response and per-job download caps,
+`WORKER_MAX_RESPONSE_BYTES` / `WORKER_MAX_JOB_BYTES`), WRK-002 (egress proxy, ADR 0008).
