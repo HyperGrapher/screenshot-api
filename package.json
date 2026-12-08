@@ -8,12 +8,14 @@
   "scripts": {
     "build": "turbo run build",
     "dev": "turbo run dev",
+    "local": "node scripts/local.mjs",
+    "db:migrate": "pnpm --filter @repo/db migrate",
+    "db:seed": "pnpm --filter @repo/db seed",
+    "check:setup": "pnpm --filter @repo/worker check:setup",
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "typecheck": "turbo run typecheck",
-    "test": "turbo run test",
-    "local": "node scripts/local.mjs",
-    "check:setup": "pnpm --filter @repo/worker check:setup"
+    "test": "turbo run test"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
