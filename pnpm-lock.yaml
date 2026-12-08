@@ -172,6 +172,9 @@ importers:
       '@repo/schema':
         specifier: workspace:*
         version: link:../../packages/schema
+      '@smithy/node-http-handler':
+        specifier: 4.14.2
+        version: 4.14.2
       effect:
         specifier: 'catalog:'
         version: 4.2.1

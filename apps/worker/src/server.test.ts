@@ -183,3 +183,106 @@ describe('worker server', () => {
     expect((await fetch(`${base}/render`)).status).toBe(404);
   });
 });
+
+describe('worker server lifecycle', () => {
+  const stops: Array<() => void> = [];
+  afterEach(() => {
+    for (const s of stops.splice(0)) s();
+  });
+  const body = (over: Record<string, unknown> = {}) =>
+    JSON.stringify({
+      job_id: 'j1',
+      user_id: 'u1',
+      cache_key: 'ck',
+      object_key: 'renders/u1/ck.png',
+      options: { url: 'https://example.com' },
+      ttl_seconds: 3600,
+      deadline: new Date(Date.now() + 20_000).toISOString(),
+      ...over,
+    });
+  async function boot(engine: RenderEngine, store: ObjectStore) {
+    const server = createWorkerServer({
+      token: 'secret',
+      concurrency: 1,
+      engine,
+      guard: { check: async () => ({ ok: true }) },
+      store,
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    stops.push(() => server.closeAllConnections());
+    stops.push(() => server.close());
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const post = (b: string) =>
+      fetch(`${base}/render`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer secret', 'Content-Type': 'application/json' },
+        body: b,
+      });
+    return { server, base, post };
+  }
+  const slow = (ms: number): RenderEngine => ({
+    start: async () => {},
+    stop: async () => {},
+    healthy: () => true,
+    render: () =>
+      Effect.promise(
+        () =>
+          new Promise<{ bytes: Buffer; mime: string; timings: Record<string, number> }>((r) =>
+            setTimeout(() => r({ bytes: png, mime: 'image/png', timings: {} }), ms),
+          ),
+      ),
+  });
+  const okStore: ObjectStore = { put: async () => {} };
+
+  it('drains in-flight renders on shutdown', async () => {
+    const { server, base, post } = await boot(slow(300), okStore);
+    const first = post(body());
+    await new Promise((r) => setTimeout(r, 50));
+    const draining = server.drain(5_000);
+    expect((await post(body())).status).toBe(429); // new work is refused...
+    expect((await fetch(`${base}/healthz`)).status).toBe(503); // ...and the instance says so
+    let finished = false;
+    void draining.then(() => {
+      finished = true;
+    });
+    expect((await first).status).toBe(200); // the running render completes
+    await draining;
+    expect(finished).toBe(true);
+  });
+
+  it('drain gives up after its timeout', async () => {
+    const { server, post } = await boot(slow(2_000), okStore);
+    post(body()).catch(() => {}); // torn down with the server
+    await new Promise((r) => setTimeout(r, 50));
+    const t = Date.now();
+    await server.drain(150);
+    expect(Date.now() - t).toBeLessThan(1_000);
+  });
+
+  it('bounds the upload and frees the slot', async () => {
+    const stuck: ObjectStore = {
+      put: (_k, _b, o) =>
+        new Promise((_res, rej) => {
+          o.signal?.addEventListener('abort', () => rej(new Error('aborted')));
+        }),
+    };
+    const { post } = await boot(slow(0), stuck);
+    // deadline 1 s away: the upload is aborted 5 s after it (grace), the test only needs the abort wiring
+    const started = Date.now();
+    const res = await post(body({ deadline: new Date(Date.now() + 1_000).toISOString() }));
+    expect(res.status).toBe(503);
+    expect(Date.now() - started).toBeLessThan(9_000);
+    // The slot was released: the next job is accepted (it stalls and is aborted the same way)
+    const next = await post(body({ deadline: new Date(Date.now() + 1_000).toISOString() }));
+    expect(next.status).toBe(503);
+  }, 30_000);
+
+  it('says why a job is invalid', async () => {
+    const { post } = await boot(slow(0), okStore);
+    const res = await post(JSON.stringify({ job_id: 'x' }));
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: { message: string } }).error.message).toMatch(
+      /options|object_key/,
+    );
+  });
+});

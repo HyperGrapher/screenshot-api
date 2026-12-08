@@ -12,6 +12,7 @@ const flushTelemetry = setupTelemetry();
 const config = loadConfig();
 const engine = createChromiumEngine({
   executablePath: config.chromePath,
+  sandbox: config.chromeSandbox,
   maxResponseBytes: config.maxResponseBytes,
   maxJobBytes: config.maxJobBytes,
   log,
@@ -37,10 +38,21 @@ process.on('uncaughtException', (err) => {
   process.exit(1);
 });
 
+let shuttingDown = false;
 const shutdown = () => {
-  server.close();
-  void engine
-    .stop()
+  if (shuttingDown) {
+    log('second signal: exiting now');
+    process.exit(1);
+  }
+  shuttingDown = true;
+  log('draining', { max_ms: config.drainMs });
+  // Stop taking renders (429, /healthz 503), let running ones finish, then close the browser.
+  void server
+    .drain(config.drainMs)
+    .then(() => {
+      server.close();
+      return engine.stop();
+    })
     .then(() => flushTelemetry())
     .finally(() => process.exit(0));
 };

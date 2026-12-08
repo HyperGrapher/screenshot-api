@@ -22,6 +22,7 @@
     "@opentelemetry/sdk-trace-base": "2.12.0",
     "@opentelemetry/semantic-conventions": "1.45.0",
     "@repo/schema": "workspace:*",
+    "@smithy/node-http-handler": "4.14.2",
     "effect": "catalog:",
     "marked": "18.4.0",
     "playwright-core": "1.65.2",

@@ -19,6 +19,10 @@ export interface WorkerConfig {
   readonly port: number;
   /** Shared bearer token the Go API sends (Flycast in production). */
   readonly workerToken: string;
+  /** Longest a shutdown waits for running renders (must exceed the 60 s job maximum). */
+  readonly drainMs: number;
+  /** Chromium's own sandbox. Off only where the host cannot provide user namespaces (e.g. root in a dev container). */
+  readonly chromeSandbox: boolean;
   /** Largest single subresource the worker will buffer. */
   readonly maxResponseBytes: number;
   /** Everything a single job may download. */
@@ -61,8 +65,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): WorkerConfig {
   ] as const) {
     if (!Number.isInteger(v) || v < 1) throw new ConfigError(`${k} must be a positive integer`);
   }
+  const drainMs = Number(env.WORKER_DRAIN_MS ?? 65_000);
+  if (!Number.isInteger(drainMs) || drainMs < 0) {
+    throw new ConfigError('WORKER_DRAIN_MS must be a non-negative integer (milliseconds)');
+  }
   return {
     chromePath,
+    drainMs,
+    chromeSandbox: env.CHROME_SANDBOX !== 'false',
     maxResponseBytes,
     maxJobBytes,
     concurrency,

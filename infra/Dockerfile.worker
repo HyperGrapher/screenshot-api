@@ -2,24 +2,42 @@
 FROM node:22-bookworm-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates curl fonts-liberation fonts-noto-color-emoji fonts-noto-cjk \
+      ca-certificates curl tini fonts-liberation fonts-noto-color-emoji fonts-noto-cjk \
       libasound2 libatk-bridge2.0-0 libatk1.0-0 libcups2 libdrm2 libgbm1 libnspr4 libnss3 \
       libpango-1.0-0 libx11-6 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 \
       libxrandr2 \
     && rm -rf /var/lib/apt/lists/*
 
-# chrome-headless-shell is the default engine binary (PRD "Render engines").
-RUN npx --yes @puppeteer/browsers install chrome-headless-shell@stable --path /opt/browsers \
+# chrome-headless-shell is the engine binary (ADR 0007). Pin the version for reproducible
+# renders: build with --build-arg CHROME_VERSION=<exact version> (ADR 0010).
+ARG CHROME_VERSION=stable
+RUN npx --yes @puppeteer/browsers install chrome-headless-shell@${CHROME_VERSION} --path /opt/browsers \
     && ln -s "$(find /opt/browsers -name chrome-headless-shell -type f | head -1)" /usr/local/bin/chrome-headless-shell
 ENV CHROME_PATH=/usr/local/bin/chrome-headless-shell
 
 RUN corepack enable && corepack prepare pnpm@10.28.0 --activate
 WORKDIR /app
-COPY . .
-RUN pnpm install --frozen-lockfile --filter "@repo/worker..." \
-    && pnpm --filter @repo/schema build
 
-ENV NODE_ENV=production WORKER_PORT=8081
+# Dependency layer first so source edits do not reinstall.
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY apps/worker/package.json apps/worker/
+COPY packages/schema/package.json packages/schema/
+RUN pnpm install --frozen-lockfile --filter "@repo/worker..."
+
+COPY packages/schema packages/schema
+COPY apps/worker apps/worker
+COPY testdata testdata
+RUN pnpm --filter @repo/schema build
+
+# Run as an unprivileged user so Chromium's sandbox stays on (CHROME_SANDBOX=true).
+RUN useradd --create-home --uid 10001 worker && chown -R worker /app
+USER worker
+
+ENV NODE_ENV=production WORKER_PORT=8081 CHROME_SANDBOX=true
 WORKDIR /app/apps/worker
 EXPOSE 8081
-CMD ["node_modules/.bin/tsx", "src/main.ts"]
+HEALTHCHECK --interval=30s --timeout=3s --start-period=20s \
+  CMD curl -fsS http://127.0.0.1:8081/healthz || exit 1
+# tini reaps zombie Chromium children and forwards SIGTERM so the drain runs.
+ENTRYPOINT ["/usr/bin/tini", "--"]
+CMD ["node", "--import", "tsx", "src/main.ts"]

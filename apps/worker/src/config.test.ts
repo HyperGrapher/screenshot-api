@@ -15,6 +15,8 @@ describe('loadConfig', () => {
       concurrency: 1,
       port: 8081,
       workerToken: 'tok',
+      drainMs: 65_000,
+      chromeSandbox: true,
       maxResponseBytes: 25 * 1024 * 1024,
       maxJobBytes: 100 * 1024 * 1024,
       storage: {
@@ -30,6 +32,12 @@ describe('loadConfig', () => {
   it('rejects non-positive download limits', () => {
     expect(() => loadConfig({ ...base, WORKER_MAX_RESPONSE_BYTES: '0' })).toThrow(ConfigError);
     expect(() => loadConfig({ ...base, WORKER_MAX_JOB_BYTES: 'lots' })).toThrow(ConfigError);
+  });
+
+  it('reads the sandbox and drain settings', () => {
+    expect(loadConfig({ ...base, CHROME_SANDBOX: 'false' }).chromeSandbox).toBe(false);
+    expect(loadConfig({ ...base, WORKER_DRAIN_MS: '1000' }).drainMs).toBe(1000);
+    expect(() => loadConfig({ ...base, WORKER_DRAIN_MS: '-1' })).toThrow(ConfigError);
   });
 
   it.each(['CHROME_PATH', 'WORKER_TOKEN', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY'])(

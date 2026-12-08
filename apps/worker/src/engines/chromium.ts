@@ -27,6 +27,8 @@ export interface ChromiumOptions {
   readonly blocking?: boolean;
   /** Cap on wait_for_selector / click_selector / selector waits. Default 10 s. */
   readonly selectorWaitMs?: number;
+  /** Chromium's sandbox (default true; CHROME_SANDBOX=false turns it off). */
+  readonly sandbox?: boolean;
   readonly maxResponseBytes?: number;
   readonly maxJobBytes?: number;
   readonly log?: (msg: string, extra?: Record<string, unknown>) => void;
@@ -38,6 +40,8 @@ export interface ChromiumOptions {
  */
 export function createChromiumEngine(opts: ChromiumOptions): RenderEngine {
   const log = opts.log ?? (() => {});
+  const sandbox = opts.sandbox ?? process.env.CHROME_SANDBOX !== 'false';
+  if (!sandbox) log('chromium sandbox is OFF (CHROME_SANDBOX=false)');
   let browserScope: Scope.Closeable | undefined;
   let browser: Browser | undefined;
   let launching: Promise<Browser> | undefined;
@@ -68,7 +72,7 @@ export function createChromiumEngine(opts: ChromiumOptions): RenderEngine {
       if (browserScope) await Effect.runPromise(Scope.close(browserScope, Exit.void));
       browserScope = await Effect.runPromise(Scope.make());
       const b = await Effect.runPromise(
-        launchBrowser(opts.executablePath, BROWSER_ARGS).pipe(Scope.provide(browserScope)),
+        launchBrowser(opts.executablePath, BROWSER_ARGS, sandbox).pipe(Scope.provide(browserScope)),
       );
       b.on('disconnected', () => log('chromium disconnected'));
       browser = b;
