@@ -1,13 +1,15 @@
 // Nightly demo reset: clears what reviewers created so the next one starts from the seeded state.
 //   DB: requests, jobs (and their webhook deliveries), usage counters, storage targets and every API
-//       key of the demo user except the seeded one (DEMO_ACCESS_KEY).
+//       key of the demo user except the seeded one (DEMO_ACCESS_KEY), which is un-revoked and renamed.
+//       Sessions are cleared and the login password is restored when a password is known.
 //   R2: objects under renders/<demo user id>/ (skipped when R2_* is not set).
 // Idempotent and scoped to the demo user. Run: pnpm --filter @repo/db reset
 import { DeleteObjectsCommand, ListObjectsV2Command, S3Client } from '@aws-sdk/client-s3';
+import { hashPassword } from 'better-auth/crypto';
 import { and, eq, ne } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import postgres from 'postgres';
-import { apiKeys, jobs, requests, storageTargets, usageCounters } from './schema';
+import { account, apiKeys, jobs, requests, session, storageTargets, usageCounters } from './schema';
 
 export const DEMO_USER_ID = 'demo-user';
 
@@ -19,13 +21,19 @@ export interface DbResetSummary {
   usageCounters: number;
   storageTargets: number;
   apiKeys: number;
+  /** Seeded keys that had been revoked or renamed and were restored. */
+  restoredKeys: number;
+  sessions: number;
+  passwordRestored: boolean;
 }
 
 export async function resetDemoDb(
   db: Db,
-  opts: { userId?: string; keepAccessKey: string },
+  opts: { userId?: string; keepAccessKey: string; password?: string },
 ): Promise<DbResetSummary> {
   const userId = opts.userId ?? DEMO_USER_ID;
+  // Hashing is slow and needs no transaction.
+  const passwordHash = opts.password ? await hashPassword(opts.password) : undefined;
   return db.transaction(async (tx) => {
     const n = (rows: unknown[]) => rows.length;
     return {
@@ -51,6 +59,26 @@ export async function resetDemoDb(
           .where(and(eq(apiKeys.userId, userId), ne(apiKeys.accessKey, opts.keepAccessKey)))
           .returning({ id: apiKeys.id }),
       ),
+      // A reviewer may have revoked or renamed the seeded key: without this the documented demo key stays dead.
+      restoredKeys: n(
+        await tx
+          .update(apiKeys)
+          .set({ revokedAt: null, name: 'Demo key' })
+          .where(and(eq(apiKeys.userId, userId), eq(apiKeys.accessKey, opts.keepAccessKey)))
+          .returning({ id: apiKeys.id }),
+      ),
+      sessions: n(
+        await tx.delete(session).where(eq(session.userId, userId)).returning({ id: session.id }),
+      ),
+      passwordRestored: passwordHash
+        ? n(
+            await tx
+              .update(account)
+              .set({ password: passwordHash })
+              .where(and(eq(account.userId, userId), eq(account.providerId, 'credential')))
+              .returning({ id: account.id }),
+          ) > 0
+        : false,
     };
   });
 }
@@ -113,7 +141,9 @@ async function main() {
 
   const sql = postgres(url, { max: 1 });
   try {
-    const summary = await resetDemoDb(drizzle(sql), { keepAccessKey: keep });
+    const isLocal = /@(localhost|127\.0\.0\.1)[:/]/.test(url);
+    const password = process.env.DEMO_PASSWORD || (isLocal ? 'demo-password' : undefined);
+    const summary = await resetDemoDb(drizzle(sql), { keepAccessKey: keep, password });
     process.stdout.write(`reset: db ${JSON.stringify(summary)}\n`);
   } finally {
     await sql.end();
