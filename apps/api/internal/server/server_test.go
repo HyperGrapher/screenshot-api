@@ -616,6 +616,27 @@ func (m *memJobs) Get(_ context.Context, id, userID string) (async.Job, error) {
 	return async.Job{}, async.ErrNotFound
 }
 
+func (m *memJobs) Scrub(_ context.Context, id string, keep map[string]any) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.jobs[id].Options = keep
+	return nil
+}
+
+// FailStale fails queued/running jobs created before staleBefore (zero value: none).
+func (m *memJobs) FailStale(context.Context) ([]async.Job, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []async.Job
+	for _, j := range m.jobs {
+		if (j.Status == async.Queued || j.Status == async.Running) && j.CreatedAt.Before(time.Now().Add(-time.Hour)) {
+			j.Status, j.ErrorCode, j.FinishedAt, j.Options = async.Failed, "render_timeout", time.Now(), map[string]any{}
+			out = append(out, *j)
+		}
+	}
+	return out, nil
+}
+
 func (m *memJobs) Unfinished(context.Context) ([]async.Job, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1044,6 +1065,7 @@ func TestHeaderAuthStillWorks(t *testing.T) {
 
 func quotaAsyncSetup(t *testing.T, plan auth.Plan) (*API, *memJobs, *fakeJobs) {
 	t.Helper()
+	key := auth.Key{ID: "k1", UserID: "u1", Secret: "sk_demo", Plan: plan}
 	store := newMem()
 	fj := &fakeJobs{store: store, delay: 80 * time.Millisecond}
 	mj := newMemJobs()
@@ -1051,6 +1073,7 @@ func quotaAsyncSetup(t *testing.T, plan auth.Plan) (*API, *memJobs, *fakeJobs) {
 		Keys:  fakeKeys{"ak_demo": {ID: "k1", UserID: "u1", Secret: "sk_demo", Plan: plan}},
 		Store: store, Jobs: fj, CacheTTL: time.Hour, PresignTTL: time.Minute,
 		Limits: limits.New(nil), Async: mj, Webhooks: &fakeNotifier{},
+		KeyByID: func(context.Context, string) (auth.Key, error) { return key, nil },
 	})
 	t.Cleanup(api.Wait)
 	return api, mj, fj
@@ -1106,5 +1129,50 @@ func TestQueuedAsyncJobsAreCapped(t *testing.T) {
 	}
 	if accepted != 4 || refused != 4 {
 		t.Fatalf("accepted=%d refused=%d, want 4/4 (4 x max_concurrency)", accepted, refused)
+	}
+}
+
+func TestFinishedJobDropsSensitiveOptions(t *testing.T) {
+	api, mj, _ := quotaAsyncSetup(t, auth.Plan{RatePerMinute: 100000, MonthlyQuota: 100, MaxConcurrency: 2})
+	rec := post(api, "/v1/take", `{"async":true,"url":"https://example.com/path?token=secret","headers":{"Authorization":"Bearer xyz"}}`, "X-Access-Key", "ak_demo")
+	if rec.Code != 202 {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	id := jobBody(t, rec)["job_id"].(string)
+	waitFor(t, "job to finish", func() bool {
+		mj.mu.Lock()
+		defer mj.mu.Unlock()
+		return mj.jobs[id].Status == async.Succeeded
+	})
+	waitFor(t, "options to be scrubbed", func() bool {
+		mj.mu.Lock()
+		defer mj.mu.Unlock()
+		_, ok := mj.jobs[id].Options["_cache_key"]
+		return ok
+	})
+	mj.mu.Lock()
+	raw, _ := json.Marshal(mj.jobs[id].Options)
+	mj.mu.Unlock()
+	for _, leak := range []string{"secret", "Bearer", "headers", "/path"} {
+		if strings.Contains(string(raw), leak) {
+			t.Fatalf("scrubbed options still contain %q: %s", leak, raw)
+		}
+	}
+	if b := jobBody(t, get(api, "/v1/jobs/"+id, "X-Access-Key", "ak_demo")); b["status"] != "succeeded" {
+		t.Fatalf("job unreadable after scrubbing: %v", b)
+	}
+}
+
+func TestResumeFailsStaleJobs(t *testing.T) {
+	api, mj, fj := quotaAsyncSetup(t, auth.Plan{RatePerMinute: 100000, MonthlyQuota: 100, MaxConcurrency: 2})
+	mj.mu.Lock()
+	mj.jobs["old"] = &async.Job{ID: "old", UserID: "u1", APIKeyID: "k1", Status: async.Running, CreatedAt: time.Now().Add(-2 * time.Hour), Options: map[string]any{"url": "https://example.com"}}
+	mj.mu.Unlock()
+	api.Resume(context.Background())
+	api.Wait()
+	b := jobBody(t, get(api, "/v1/jobs/old", "X-Access-Key", "ak_demo"))
+	e, _ := b["error"].(map[string]any)
+	if b["status"] != "failed" || e["code"] != "render_timeout" || fj.calls.Load() != 0 {
+		t.Fatalf("stale job: %v (renders=%d)", b, fj.calls.Load())
 	}
 }

@@ -39,6 +39,57 @@ func (q *Queries) AddUsage(ctx context.Context, arg AddUsageParams) error {
 	return err
 }
 
+const failStaleJobs = `-- name: FailStaleJobs :many
+UPDATE jobs
+SET status = 'failed', error_code = 'render_timeout', finished_at = now(), options = '{}'::jsonb
+WHERE status IN ('queued', 'running') AND created_at <= now() - interval '1 hour'
+RETURNING id, user_id, api_key_id, status, options, result_key, error_code, webhook_url, created_at, finished_at
+`
+
+type FailStaleJobsRow struct {
+	ID         pgtype.UUID
+	UserID     string
+	ApiKeyID   pgtype.UUID
+	Status     string
+	Options    []byte
+	ResultKey  pgtype.Text
+	ErrorCode  pgtype.Text
+	WebhookUrl pgtype.Text
+	CreatedAt  pgtype.Timestamptz
+	FinishedAt pgtype.Timestamptz
+}
+
+func (q *Queries) FailStaleJobs(ctx context.Context) ([]FailStaleJobsRow, error) {
+	rows, err := q.db.Query(ctx, failStaleJobs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []FailStaleJobsRow
+	for rows.Next() {
+		var i FailStaleJobsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.ApiKeyID,
+			&i.Status,
+			&i.Options,
+			&i.ResultKey,
+			&i.ErrorCode,
+			&i.WebhookUrl,
+			&i.CreatedAt,
+			&i.FinishedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getAPIKeyByAccessKey = `-- name: GetAPIKeyByAccessKey :one
 SELECT id, user_id, access_key, secret_key_enc, revoked_at
 FROM api_keys
@@ -407,6 +458,21 @@ func (q *Queries) ListUnfinishedJobs(ctx context.Context) ([]ListUnfinishedJobsR
 		return nil, err
 	}
 	return items, nil
+}
+
+const scrubJobOptions = `-- name: ScrubJobOptions :exec
+UPDATE jobs SET options = $2::text::jsonb WHERE id = $1
+`
+
+type ScrubJobOptionsParams struct {
+	ID      pgtype.UUID
+	Column2 string
+}
+
+// Replaces a finished job's options with a minimal, non-sensitive subset (no headers, cookies, scripts, URL query).
+func (q *Queries) ScrubJobOptions(ctx context.Context, arg ScrubJobOptionsParams) error {
+	_, err := q.db.Exec(ctx, scrubJobOptions, arg.ID, arg.Column2)
+	return err
 }
 
 const updateJob = `-- name: UpdateJob :exec

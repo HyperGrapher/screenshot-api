@@ -47,6 +47,16 @@ SELECT id, user_id, api_key_id, status, options, result_key, error_code, webhook
 FROM jobs
 WHERE id = $1 AND user_id = $2;
 
+-- name: ScrubJobOptions :exec
+-- Replaces a finished job's options with a minimal, non-sensitive subset (no headers, cookies, scripts, URL query).
+UPDATE jobs SET options = $2::text::jsonb WHERE id = $1;
+
+-- name: FailStaleJobs :many
+UPDATE jobs
+SET status = 'failed', error_code = 'render_timeout', finished_at = now(), options = '{}'::jsonb
+WHERE status IN ('queued', 'running') AND created_at <= now() - interval '1 hour'
+RETURNING id, user_id, api_key_id, status, options, result_key, error_code, webhook_url, created_at, finished_at;
+
 -- name: ListUnfinishedJobs :many
 SELECT id, user_id, api_key_id, status, options, result_key, error_code, webhook_url, created_at, finished_at
 FROM jobs
