@@ -218,8 +218,11 @@ func (s *server) take(w http.ResponseWriter, r *http.Request, mode authMode, par
 
 	out, err := s.render(ctx, key, opts, cacheKey, objectKey)
 	if err != nil {
-		s.record(r.Context(), key, limits.Failure)
 		var re *jobs.RenderError
+		// A job the worker calls invalid is a contract gap, not the caller's failed render.
+		if !errors.As(err, &re) || re.Code != "invalid_options" {
+			s.record(r.Context(), key, limits.Failure)
+		}
 		if errors.As(err, &re) {
 			log.Info("render failed", "code", re.Code)
 			writeError(w, reqID, re.Code, re.Message, nil)

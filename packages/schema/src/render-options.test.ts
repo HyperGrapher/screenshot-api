@@ -244,3 +244,26 @@ describe('RenderJob', () => {
     expect(RenderJob.safeParse({ ...job, ttl_seconds: 0 }).success).toBe(false);
   });
 });
+
+describe('Zod agrees with testdata/option-cases.json', () => {
+  type Case = { name: string; input: Record<string, unknown>; valid: boolean };
+  const cases: Case[] = JSON.parse(
+    readFileSync(join(__dirname, '../../../testdata/option-cases.json'), 'utf8'),
+  );
+  // Placeholders keep the fixture readable: {{long:N}} inside a string, {{headers:N}} as a whole value.
+  const expand = (v: unknown): unknown => {
+    if (typeof v === 'string') {
+      const h = /^\{\{headers:(\d+)\}\}$/.exec(v);
+      if (h)
+        return Object.fromEntries(Array.from({ length: Number(h[1]) }, (_, i) => [`X-H${i}`, 'v']));
+      return v.replace(/\{\{long:(\d+)\}\}/, (_, n) => 'a'.repeat(Number(n)));
+    }
+    return v;
+  };
+  for (const c of cases) {
+    it(c.name, () => {
+      const input = Object.fromEntries(Object.entries(c.input).map(([k, v]) => [k, expand(v)]));
+      expect(RenderOptions.safeParse(input).success).toBe(c.valid);
+    });
+  }
+});

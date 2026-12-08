@@ -1,0 +1,60 @@
+[
+  { "name": "plain https url", "input": { "url": "https://example.com" }, "valid": true },
+  {
+    "name": "url with path, query and port",
+    "input": { "url": "http://example.com:8080/a/b?x=1#f" },
+    "valid": true
+  },
+  { "name": "ipv6 literal", "input": { "url": "http://[::1]:3000/" }, "valid": true },
+  { "name": "empty host http", "input": { "url": "http://" }, "valid": false },
+  { "name": "empty host https", "input": { "url": "https://" }, "valid": false },
+  { "name": "space in host", "input": { "url": "http://exa mple.com" }, "valid": false },
+  { "name": "unterminated ipv6 literal", "input": { "url": "http://[::1" }, "valid": false },
+  { "name": "ftp scheme", "input": { "url": "ftp://example.com" }, "valid": false },
+  {
+    "name": "url over 8192 characters",
+    "input": { "url": "https://example.com/{{long:9000}}" },
+    "valid": false
+  },
+  {
+    "name": "50 headers",
+    "input": { "url": "https://example.com", "headers": "{{headers:50}}" },
+    "valid": true
+  },
+  {
+    "name": "51 headers",
+    "input": { "url": "https://example.com", "headers": "{{headers:51}}" },
+    "valid": false
+  },
+  {
+    "name": "60 headers",
+    "input": { "url": "https://example.com", "headers": "{{headers:60}}" },
+    "valid": false
+  },
+  {
+    "name": "webhook url without async",
+    "input": { "url": "https://example.com", "webhook_url": "https://example.com/hook" },
+    "valid": false
+  },
+  {
+    "name": "webhook url with async",
+    "input": {
+      "url": "https://example.com",
+      "webhook_url": "https://example.com/hook",
+      "async": true
+    },
+    "valid": true
+  },
+  {
+    "name": "webhook url with empty host",
+    "input": { "url": "https://example.com", "webhook_url": "https://", "async": true },
+    "valid": false
+  },
+  { "name": "html input", "input": { "html": "<p>hi</p>" }, "valid": true },
+  {
+    "name": "url and html together",
+    "input": { "url": "https://example.com", "html": "<p>hi</p>" },
+    "valid": false
+  },
+  { "name": "no input", "input": {}, "valid": false }
+]

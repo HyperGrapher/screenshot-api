@@ -66,7 +66,11 @@ class RenderOptions(BaseModel):
     )
     url: Annotated[
         str | None,
-        Field(description='Page to capture (http or https).', pattern='^https?:\\/\\/'),
+        Field(
+            description='Page to capture (http or https).',
+            max_length=8192,
+            pattern='^https?:\\/\\/(?:\\[[0-9a-fA-F:.]+\\]|[^\\s/?#@\\[\\]:]+)(?::\\d{1,5})?(?:[/?#]\\S*)?$',
+        ),
     ] = None
     html: Annotated[
         str | None,
@@ -145,7 +149,8 @@ class RenderOptions(BaseModel):
         ]
         | None,
         Field(
-            description='Extra request headers. Sent to every origin the page contacts.'
+            description='Extra request headers. Sent only to the target site (the url you asked for and its same-site redirects and subresources), never to third-party hosts the page loads. Ignored for html and markdown input.',
+            max_length=50,
         ),
     ] = None
     cookies: Annotated[list[Cookie] | None, Field(max_length=50)] = None
@@ -180,7 +185,7 @@ class RenderOptions(BaseModel):
         Field(
             description='Called with a signed POST when an async job finishes. Requires async=true.',
             max_length=2048,
-            pattern='^https?:\\/\\/',
+            pattern='^https?:\\/\\/(?:\\[[0-9a-fA-F:.]+\\]|[^\\s/?#@\\[\\]:]+)(?::\\d{1,5})?(?:[/?#]\\S*)?$',
         ),
     ] = None
     storage: Annotated[
