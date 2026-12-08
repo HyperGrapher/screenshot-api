@@ -27,7 +27,7 @@ export default function RequestsPage() {
   const [cursors, setCursors] = useState<string[]>([]);
   const cursor = cursors.at(-1);
 
-  const { data, isFetching } = useQuery({
+  const query = useQuery({
     ...trpc.requests.list.queryOptions({
       status,
       cache,
@@ -36,6 +36,7 @@ export default function RequestsPage() {
     }),
     refetchInterval: cursor ? false : 10_000,
   });
+  const { data, isFetching } = query;
   const reset = () => setCursors([]);
 
   return (
@@ -81,6 +82,17 @@ export default function RequestsPage() {
         {isFetching && <span className="text-muted-foreground text-xs">updating…</span>}
       </div>
 
+      {query.isError && (
+        <div
+          className="border-destructive/40 flex flex-wrap items-center gap-3 rounded-md border p-3 text-sm"
+          role="alert"
+        >
+          <span>Could not load requests: {query.error.message}</span>
+          <Button size="sm" variant="outline" onClick={() => query.refetch()}>
+            Try again
+          </Button>
+        </div>
+      )}
       <Table>
         <TableHeader>
           <TableRow>

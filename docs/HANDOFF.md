@@ -292,3 +292,9 @@ Demo-reset workflow is disabled (manual `workflow_dispatch` only).
 
 Not done yet: WEB-001, WEB-002, WEB-004, WEB-005, WEB-006, INF-001, INF-002, INF-003, INF-004, INF-006 and the rest of INF-005
 (.dockerignore/digest pin review). Low items untouched; API-015 needed no change.
+
+### Medium review items: second batch
+
+Done: WEB-001 (playground always requests `response_type=json` and shows the presigned URL, no base64), WEB-002 (`(created_at, id)` cursor, LIKE wildcards escaped), WEB-004 (toggles follow `OPTION_DEFAULTS` exported from `@repo/schema`), WEB-005 (error/loading/empty states via `QueryState`, mutation `onError` toasts, retry rule, redirect to `/login` on UNAUTHORIZED), WEB-006 (`authz.test.ts`; `keys.rename` and `storage.remove` now return NOT_FOUND for other users' rows), INF-001 to INF-004 and INF-006 (turbo env/inputs, CI runs Postgres tests, the crypto test and `go test -race`, generated-file drift checks, actions pinned by SHA with Dependabot), INF-005 (.dockerignore).
+
+Not done: the `window.prompt` rename dialog (WEB-005), pinning the worker base image by digest (needs registry access), and all Low items. CI changes have not run on GitHub yet; check the first PR run.

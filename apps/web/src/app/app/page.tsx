@@ -1,6 +1,7 @@
 'use client';
 
 import { Badge } from '@repo/ui/components/badge';
+import { Button } from '@repo/ui/components/button';
 import {
   Card,
   CardContent,
@@ -27,9 +28,18 @@ function Stat({ label, value, hint }: { label: string; value: string; hint?: str
 
 export default function OverviewPage() {
   const trpc = useTRPC();
-  const { data, isLoading, error } = useQuery(trpc.overview.get.queryOptions());
+  const query = useQuery(trpc.overview.get.queryOptions());
+  const { data, isLoading, error } = query;
 
-  if (error) return <p className="text-destructive">{error.message}</p>;
+  if (error)
+    return (
+      <div className="text-destructive flex items-center gap-3 text-sm" role="alert">
+        <span>Could not load the overview.</span>
+        <Button size="sm" variant="outline" onClick={() => query.refetch()}>
+          Try again
+        </Button>
+      </div>
+    );
   if (isLoading || !data) return <Skeleton className="h-64 w-full" />;
 
   const quota = data.plan?.quota ?? 0;
