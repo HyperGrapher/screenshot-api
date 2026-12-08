@@ -38,6 +38,7 @@ def generate(out: Path = OUT) -> None:
                 "RenderOptions",
                 "--disable-timestamp",
                 "--use-annotated",
+                "--allow-population-by-field-name",
                 "--target-python-version",
                 "3.11",
             ],

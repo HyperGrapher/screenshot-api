@@ -43,6 +43,7 @@ class SameSite(StrEnum):
 class Cookie(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
+        populate_by_name=True,
     )
     name: Annotated[str, Field(max_length=256, min_length=1)]
     value: Annotated[str, Field(max_length=4096)]
@@ -63,6 +64,7 @@ class ResponseType(StrEnum):
 class RenderOptions(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
+        populate_by_name=True,
     )
     url: Annotated[
         str | None,

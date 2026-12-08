@@ -101,3 +101,32 @@ def test_signed_url_guards() -> None:
         Client("ak", base_url=BASE, secret_key="sk").generate_signed_url(
             {"url": "https://e.com", "headers": {"a": "b"}}
         )
+
+
+@respx.mock
+def test_get_job_encodes_id() -> None:
+    route = respx.get(url__regex=r"http://api\.test/v1/jobs/.*").mock(
+        return_value=httpx.Response(200, json={"status": "queued"})
+    )
+    with Client("ak", base_url=BASE) as c:
+        c.get_job("../usage")
+        assert route.calls.last.request.url.raw_path == b"/v1/jobs/..%2Fusage"
+        c.get_job("a?x=1#y")
+        assert route.calls.last.request.url.raw_path == b"/v1/jobs/a%3Fx%3D1%23y"
+
+
+def test_signed_url_skips_none() -> None:
+    c = Client("ak", base_url=BASE, secret_key="sk")
+    url = c.generate_signed_url({"url": "https://example.com", "selector": None}, expires_in=None)
+    assert "selector" not in dict(parse_qsl(urlsplit(url).query))
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    "body", ['"Bad gateway"', "[1, 2]", '{"error": "boom"}', "<html>502</html>"]
+)
+def test_non_object_error_body_raises_screenshot_error(body: str) -> None:
+    respx.post(f"{BASE}/v1/take").mock(return_value=httpx.Response(502, content=body.encode()))
+    with Client("ak", base_url=BASE) as c, pytest.raises(ScreenshotError) as e:
+        c.take({"url": "https://example.com"})
+    assert e.value.status == 502

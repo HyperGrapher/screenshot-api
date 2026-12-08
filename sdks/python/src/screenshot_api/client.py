@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 import httpx
 
@@ -37,7 +37,7 @@ def _body(options: Options, **extra: Any) -> dict[str, Any]:
     if isinstance(options, RenderOptions):
         data = options.model_dump(mode="json", by_alias=True, exclude_unset=True, exclude_none=True)
     else:
-        data = dict(options)
+        data = {k: v for k, v in dict(options).items() if v is not None}
     return {**data, **extra}
 
 
@@ -46,11 +46,15 @@ def _raise_for_error(res: httpx.Response) -> None:
         return
     code, message, request_id = "unknown_error", res.reason_phrase, res.headers.get("x-request-id")
     try:
-        err = res.json().get("error", {})
-        code = err.get("code", code)
-        message = err.get("message", message)
-        request_id = err.get("request_id", request_id)
-    except ValueError:
+        body = res.json()
+        err = body.get("error") if isinstance(body, dict) else None
+        if isinstance(err, dict):
+            code = str(err.get("code", code))
+            message = str(err.get("message", message))
+            request_id = err.get("request_id", request_id)
+        else:
+            code, message = "http_error", res.text[:500] or res.reason_phrase
+    except (ValueError, TypeError, AttributeError):
         pass
     retry = res.headers.get("retry-after")
     raise ScreenshotError(
@@ -137,7 +141,7 @@ class Client(_Base):
         return self._post(_body(options, **extra)).json()
 
     def get_job(self, job_id: str) -> dict[str, Any]:
-        res = self._http.get(f"/v1/jobs/{job_id}")
+        res = self._http.get(f"/v1/jobs/{quote(job_id, safe='')}")
         _raise_for_error(res)
         return res.json()
 
@@ -185,6 +189,6 @@ class AsyncClient(_Base):
         return (await self._post(_body(options, **extra))).json()
 
     async def get_job(self, job_id: str) -> dict[str, Any]:
-        res = await self._http.get(f"/v1/jobs/{job_id}")
+        res = await self._http.get(f"/v1/jobs/{quote(job_id, safe='')}")
         _raise_for_error(res)
         return res.json()
