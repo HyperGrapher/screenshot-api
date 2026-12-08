@@ -148,3 +148,26 @@ func TestSnapshotAddsUnflushedUsageToThePersistedBase(t *testing.T) {
 		t.Fatalf("after flush %+v", again)
 	}
 }
+
+func TestRunFlushesWhenItsOwnContextEnds(t *testing.T) {
+	st := &fakeStore{}
+	l := New(st)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { l.Run(ctx, time.Hour); close(done) }() // only shutdown can flush
+	p := auth.Plan{MonthlyQuota: 10, PeriodStart: period}
+	// Records made while the server drains (after SIGTERM, before the batcher's own context ends).
+	l.Record(context.Background(), "u", p, Render)
+	l.Record(context.Background(), "u", p, Render)
+	cancel()
+	<-done
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	total := 0
+	for _, u := range st.added {
+		total += u.Renders
+	}
+	if total != 2 {
+		t.Fatalf("flushed %d renders, want 2", total)
+	}
+}

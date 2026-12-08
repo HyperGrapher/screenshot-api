@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -234,5 +235,65 @@ func TestResumeContinuesWhereItStopped(t *testing.T) {
 	}
 	if at := log.all(); len(at) != 2 || at[1].N != 2 || at[1].Status != 200 {
 		t.Fatalf("%+v", at)
+	}
+}
+
+func TestDrainReturnsWhenShutdownDuringBackoff(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(500) }))
+	defer srv.Close()
+	log := &memLog{}
+	s := New(log, true) // the real Wait: the first backoff is a minute
+	s.Presign = func(context.Context, string) (string, time.Time, error) { return "https://b/x", now0, nil }
+	ctx, cancel := context.WithCancel(context.Background())
+	s.Lifecycle = ctx
+	s.Notify(job(srv.URL), "sk")
+	time.Sleep(200 * time.Millisecond) // first attempt fails, the sender starts waiting
+	cancel()
+	done := make(chan struct{})
+	go func() { s.Drain(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Drain is still blocked by the retry backoff after shutdown")
+	}
+	got := log.all()
+	if len(got) != 1 || got[0].NextAt.IsZero() {
+		t.Fatalf("the failed attempt must be logged with its next_attempt_at so Resume can continue: %+v", got)
+	}
+}
+
+func TestRetryCarriesFreshPresignedURL(t *testing.T) {
+	var mu sync.Mutex
+	var bodies []string
+	var sigs []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		bodies = append(bodies, string(b))
+		sigs = append(sigs, r.Header.Get("X-Signature"))
+		n := len(bodies)
+		mu.Unlock()
+		if n == 1 {
+			w.WriteHeader(500)
+		}
+	}))
+	defer srv.Close()
+	s, _ := newSender(&memLog{}, true)
+	calls := 0
+	s.Presign = func(context.Context, string) (string, time.Time, error) {
+		calls++
+		return "https://bucket.example/r.png?sig=" + strings.Repeat("x", calls), now0.Add(15 * time.Minute), nil
+	}
+	s.Notify(job(srv.URL), "sk")
+	s.Drain()
+	if len(bodies) != 2 || bodies[0] == bodies[1] {
+		t.Fatalf("each attempt must carry its own presigned URL: %v", bodies)
+	}
+	for i, b := range bodies {
+		ts := strings.TrimPrefix(strings.SplitN(sigs[i], ",", 2)[0], "t=")
+		unix, _ := strconv.ParseInt(ts, 10, 64)
+		if sigs[i] != Sign("sk", time.Unix(unix, 0), []byte(b)) {
+			t.Fatalf("signature %d does not verify", i)
+		}
 	}
 }

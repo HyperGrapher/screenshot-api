@@ -62,6 +62,10 @@ type Sender struct {
 	// Wait sleeps for d or until ctx ends; replaceable in tests.
 	Wait func(ctx context.Context, d time.Duration) error
 
+	// Lifecycle bounds the retry sleeps of deliveries started by Notify: when it ends, they stop
+	// waiting and leave their logged next_attempt_at for Resume. Nil means "never ends".
+	Lifecycle context.Context
+
 	bg sync.WaitGroup
 }
 
@@ -103,7 +107,11 @@ func (s *Sender) Notify(job async.Job, secret string) {
 	s.bg.Add(1)
 	go func() {
 		defer s.bg.Done()
-		s.deliver(context.Background(), job, secret, 1)
+		ctx := s.Lifecycle
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		s.deliver(ctx, job, secret, 1)
 	}()
 }
 
@@ -136,7 +144,8 @@ func (s *Sender) Resume(ctx context.Context) {
 	}
 }
 
-// Drain waits for in-flight deliveries (their retry sleeps end when ctx ends).
+// Drain waits for in-flight deliveries. Retry sleeps end when the Lifecycle context (for Notify) or
+// the Resume context ends; an attempt already on the wire finishes within the client timeout.
 func (s *Sender) Drain() { s.bg.Wait() }
 
 func (s *Sender) payload(ctx context.Context, job async.Job) ([]byte, error) {
@@ -164,14 +173,16 @@ func (s *Sender) payload(ctx context.Context, job async.Job) ([]byte, error) {
 
 // deliver makes attempts n..len(Backoff)+1.
 func (s *Sender) deliver(ctx context.Context, job async.Job, secret string, n int) {
-	body, err := s.payload(ctx, job)
-	if err != nil {
-		s.record(ctx, Attempt{JobID: job.ID, N: n, Err: "could not build payload"})
-		return
-	}
 	last := len(s.Backoff) + 1
 	for ; n <= last; n++ {
-		a := s.post(ctx, job, secret, body, n)
+		// Built per attempt: the presigned result URL expires (900 s by default), long before the
+		// later retries, so a retry must carry a fresh one. The signature is per attempt too.
+		var a Attempt
+		if body, err := s.payload(context.WithoutCancel(ctx), job); err != nil {
+			a = Attempt{JobID: job.ID, N: n, Err: "could not build payload"}
+		} else {
+			a = s.post(ctx, job, secret, body, n)
+		}
 		if a.Err == "" && a.Status >= 200 && a.Status < 300 {
 			s.record(ctx, a)
 			slog.Info("webhook delivered", "job_id", job.ID, "attempt", n)

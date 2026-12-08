@@ -231,6 +231,9 @@ func (l *Limits) Flush(ctx context.Context) {
 	}
 }
 
+// finalFlushTimeout bounds the last flush at shutdown.
+const finalFlushTimeout = 5 * time.Second
+
 // Run flushes every interval until ctx ends, then once more.
 func (l *Limits) Run(ctx context.Context, interval time.Duration) {
 	t := time.NewTicker(interval)
@@ -238,7 +241,10 @@ func (l *Limits) Run(ctx context.Context, interval time.Duration) {
 	for {
 		select {
 		case <-ctx.Done():
-			l.Flush(context.Background())
+			// The caller's context is gone; a database that is down must not hang the exit.
+			fctx, cancel := context.WithTimeout(context.Background(), finalFlushTimeout)
+			l.Flush(fctx)
+			cancel()
 			return
 		case <-t.C:
 			l.Flush(ctx)
