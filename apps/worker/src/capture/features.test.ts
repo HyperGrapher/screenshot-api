@@ -66,6 +66,15 @@ describe.skipIf(!chromePath)('capture features (CHROME_PATH)', () => {
     '/spinner': page(
       '<div style="width:300px;height:300px;background:#00a000"></div><div style="position:fixed;right:10px;top:10px;width:40px;height:40px;background:#c00;animation:s 1s linear infinite"></div><style>@keyframes s{to{transform:rotate(360deg)}}</style>',
     ),
+    '/popup-open': page(
+      '<div style="width:100px;height:100px;background:#00a000"></div><script>window.open("/boxes")</script>',
+    ),
+    '/popup-blocked': page(
+      '<div style="width:100px;height:100px;background:#00a000"></div><script>window.open("/secret-popup")</script>',
+    ),
+    '/popup-link': page(
+      '<a id="go" target="_blank" href="/boxes" style="display:block;width:100px;height:100px;background:#00a000">x</a>',
+    ),
     '/click': page(
       '<button id="go" style="display:block;width:100px;height:50px" onclick="document.getElementById(\'box\').style.background=\'#00a000\'">go</button><div id="box" style="width:100px;height:100px;background:#c00"></div>',
     ),
@@ -156,6 +165,10 @@ describe.skipIf(!chromePath)('capture features (CHROME_PATH)', () => {
         res.statusCode = 302;
         res.setHeader('Location', `/hop/${Number(loop[1]) + 1}`);
         return res.end();
+      }
+      if (url === '/secret-popup') {
+        res.setHeader('Content-Type', 'text/html');
+        return res.end(page('secret'));
       }
       const html = pages[url.split('?')[0] ?? ''];
       if (html) {
@@ -293,6 +306,35 @@ describe.skipIf(!chromePath)('capture features (CHROME_PATH)', () => {
       const early = await run({ url: u('/delayed'), wait_until_stable: false });
       expect(near(rgb(early.bytes, 50, 50), WHITE)).toBe(true);
     }, 30_000);
+
+    describe('popups', () => {
+      const guardWithoutSecrets: NetworkGuard = {
+        check: async (url) =>
+          url.includes('/secret-popup')
+            ? { ok: false, kind: 'blocked', reason: 'test' }
+            : { ok: true },
+      };
+
+      it('window.open to a reachable URL does not crash the worker', async () => {
+        const out = await run({ url: u('/popup-open') });
+        expect(near(rgb(out.bytes, 50, 50), GREEN)).toBe(true);
+        expect(near(rgb((await run({ url: u('/boxes') })).bytes, 50, 50), RED)).toBe(true);
+      }, 30_000);
+
+      it('window.open to a blocked URL is refused and the page still renders', async () => {
+        seen.length = 0;
+        const out = await run({ url: u('/popup-blocked') }, guardWithoutSecrets);
+        expect(near(rgb(out.bytes, 50, 50), GREEN)).toBe(true);
+        expect(seen.some((r) => r.url === '/secret-popup')).toBe(false);
+        expect(near(rgb((await run({ url: u('/boxes') })).bytes, 50, 50), RED)).toBe(true);
+      }, 30_000);
+
+      it('click_selector on a target=_blank link renders the original page', async () => {
+        const out = await run({ url: u('/popup-link'), click_selector: '#go' });
+        expect(near(rgb(out.bytes, 50, 50), GREEN)).toBe(true);
+        expect(near(rgb((await run({ url: u('/boxes') })).bytes, 50, 50), RED)).toBe(true);
+      }, 30_000);
+    });
 
     describe('wait_until_stable', () => {
       it('waits out a preloader overlay that fades away after load', async () => {

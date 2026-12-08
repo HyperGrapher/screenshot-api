@@ -25,6 +25,13 @@ server.listen(config.port, () =>
   log('worker listening', { port: config.port, concurrency: config.concurrency }),
 );
 
+// A rejected promise nobody awaited must not take every in-flight render down with it.
+process.on('unhandledRejection', (reason) => log('unhandled rejection', { err: String(reason) }));
+process.on('uncaughtException', (err) => {
+  log('uncaught exception', { err: String(err), stack: err.stack });
+  process.exit(1);
+});
+
 const shutdown = () => {
   server.close();
   void engine

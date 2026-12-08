@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -180,5 +181,21 @@ func TestLargeInlineInputSurvivesTheQueue(t *testing.T) {
 	}
 	if got.Load() != int64(len(big)) {
 		t.Fatalf("worker saw %d bytes, want %d", got.Load(), len(big))
+	}
+}
+
+func TestResetConnectionRetriesAreCapped(t *testing.T) {
+	var n atomic.Int32
+	q := newQ(t, fakeRenderer(func(context.Context, Job) (Result, error) {
+		n.Add(1)
+		return Result{}, fmt.Errorf("%w: reset", ErrConnectionLost)
+	}), 1)
+	_, err := submit(q, job("crash", 10*time.Second))
+	var re *RenderError
+	if !errors.As(err, &re) || re.Code != "internal_error" {
+		t.Fatalf("got %v", err)
+	}
+	if n.Load() != maxConnectionLosses {
+		t.Fatalf("attempts = %d, want %d", n.Load(), maxConnectionLosses)
 	}
 }

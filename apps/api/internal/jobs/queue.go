@@ -205,10 +205,14 @@ func (q *Queue) process(msg jetstream.Msg) {
 	_ = msg.Ack()
 }
 
+// maxConnectionLosses bounds re-dispatches of one job after the worker dropped the connection.
+const maxConnectionLosses = 3
+
 // dispatch sends the job to the worker, retrying while it is busy or unreachable, until the deadline.
 // A deadline that expires while the worker kept refusing work is a capacity problem, not a slow render.
 func (q *Queue) dispatch(ctx context.Context, job Job) (Result, error) {
 	var last error
+	lost := 0
 	for {
 		res, err := q.renderer.Render(ctx, job)
 		var re *RenderError
@@ -219,6 +223,13 @@ func (q *Queue) dispatch(ctx context.Context, job Job) (Result, error) {
 			return Result{}, re
 		}
 		last = err
+		if errors.Is(err, ErrConnectionLost) {
+			// The worker dropped the connection mid-render. A poison job (one that crashes the
+			// browser or the process) must not crash-loop the worker until the deadline.
+			if lost++; lost >= maxConnectionLosses {
+				return Result{}, &RenderError{Code: "internal_error", Message: "the render worker crashed while rendering this request"}
+			}
+		}
 		slog.Warn("render attempt failed, will retry", "job_id", job.ID, "err", err)
 		select {
 		case <-ctx.Done():

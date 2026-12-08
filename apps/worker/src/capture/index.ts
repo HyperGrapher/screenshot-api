@@ -157,8 +157,17 @@ export async function capture(
   const page = await context.newPage();
   const state: CaptureState = { unresolved: false };
 
+  /** Playwright throws for a popup's first request ("Frame ... is not available"). */
+  const isMainDocument = (request: Request): boolean => {
+    try {
+      return request.isNavigationRequest() && request.frame() === page.mainFrame();
+    } catch {
+      return false;
+    }
+  };
+
   const abortRoute = (request: Request, verdict: Extract<Verdict, { ok: false }>, r: Route) => {
-    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+    if (isMainDocument(request)) {
       if (verdict.kind === 'blocked') state.blocked = verdict.reason;
       else state.unresolved = true;
     }
@@ -172,15 +181,25 @@ export async function capture(
    * only then hand the browser a final response. The main document is the one exception: it is
    * aborted at a redirect and `gotoFollowingRedirects` navigates to the checked target.
    */
-  const enforce = async (route: Route) => {
+  const enforceRoute = async (route: Route) => {
     const request = route.request();
     const verdict = await deps.guard.check(request.url());
     if (!verdict.ok) return abortRoute(request, verdict, route);
     if (!/^https?:/i.test(request.url())) return route.fallback();
 
-    const isMainDocument = request.isNavigationRequest() && request.frame() === page.mainFrame();
-    if (deps.blocker && !isMainDocument) {
-      const { redirect, match } = deps.blocker.match(fromPlaywrightDetails(request));
+    const mainDocument = isMainDocument(request);
+    if (deps.blocker && !mainDocument) {
+      // The matcher reads the request's frame, which throws for popups: fail open, the guard above
+      // has already vetted the destination.
+      let ruling: { redirect?: { body: string; contentType: string }; match: boolean } = {
+        match: false,
+      };
+      try {
+        ruling = deps.blocker.match(fromPlaywrightDetails(request));
+      } catch (e) {
+        deps.log('blocker failed', { err: String(e) });
+      }
+      const { redirect, match } = ruling;
       if (redirect !== undefined) {
         const base64 = redirect.contentType.endsWith(';base64');
         return route.fulfill({
@@ -211,7 +230,7 @@ export async function capture(
         const target = new URL(location, url).toString();
         const next = await deps.guard.check(target);
         if (!next.ok) return abortRoute(request, next, route);
-        if (isMainDocument) {
+        if (mainDocument) {
           state.redirectTo = target;
           return route.abort('aborted');
         }
@@ -224,6 +243,16 @@ export async function capture(
       if (blocked)
         return abortRoute(request, { ok: false, kind: 'blocked', reason: blocked.reason }, route);
       return route.abort('failed');
+    }
+  };
+
+  /** No error may escape into Playwright's dispatcher: an unhandled one kills the whole process. */
+  const enforce = async (route: Route) => {
+    try {
+      await enforceRoute(route);
+    } catch (e) {
+      deps.log('guard route failed', { err: String(e) });
+      await route.abort('failed').catch(() => {});
     }
   };
 
@@ -245,7 +274,11 @@ export async function capture(
   // it sees every request first; the context-level guard covers popups until they are wired up.
   // This applies to html/markdown input too: injected markup can fetch internal addresses.
   await context.route('**/*', enforce);
-  context.on('page', (p) => void p.route('**/*', enforce));
+  // Popups are never captured. Close them; until they are gone their requests still pass the
+  // context-level guard above.
+  context.on('page', (p) => {
+    if (p !== page) void p.close().catch(() => {});
+  });
   if (deps.blocker) await deps.blocker.enableBlockingInPage(page);
   await page.route('**/*', enforce);
 
