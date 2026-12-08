@@ -281,3 +281,14 @@ query-string keys no longer work (owner decision), so old `?access_key=` links s
   quota when they start and a user may have at most 4 x max_concurrency queued async jobs.
 - API-015 (cached renders at quota): decided that an account at its quota gets no cached renders, which
   is the current behaviour, so nothing changed.
+
+## Medium review items: progress (stopped part-way at the owner's request)
+
+Done and pushed: WRK-004/006/007 (sandbox, drain, bounded uploads; ADR 0010, Dockerfile.worker hardened but **not built**, no Docker here),
+API-004, API-005 (+CTR-001 golden `testdata/render-job.json`), API-009, API-012, PKG-001 (`testdata/option-cases.json`),
+PKG-002, PKG-003, PKG-004, PKG-005 (migration 0003, **owner must run `pnpm --filter @repo/db migrate`**; also 0002 if not yet applied;
+the SQL was not applied to a database in this session), PKG-006, WEB-003 (disabled better-auth paths; reset restores key, sessions, password).
+Demo-reset workflow is disabled (manual `workflow_dispatch` only).
+
+Not done yet: WEB-001, WEB-002, WEB-004, WEB-005, WEB-006, INF-001, INF-002, INF-003, INF-004, INF-006 and the rest of INF-005
+(.dockerignore/digest pin review). Low items untouched; API-015 needed no change.

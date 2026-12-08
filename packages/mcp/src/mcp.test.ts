@@ -98,6 +98,31 @@ describe('tools', () => {
     expect(calls[2]?.[1]).toMatchObject({ html: '<h1>x</h1>' });
   });
 
+  it('large renders come back as a link only', async () => {
+    const c = await connect(
+      fake({
+        takeJson: async () => ({
+          url: 'https://r2/big.jpg',
+          expires_at: '2030-01-01T00:00:00Z',
+          content_type: 'image/jpeg',
+          size: 3_000_000,
+          cache_hit: false,
+        }),
+        take: async () => {
+          throw new Error('must not download a render that is too large to return');
+        },
+      }),
+    );
+    const res = await c.callTool({
+      name: 'take_screenshot',
+      arguments: { url: 'https://example.com', full_page: true },
+    });
+    const content = res.content as { type: string; text?: string }[];
+    expect(res.isError).toBeFalsy();
+    expect(content.some((b) => b.type === 'image')).toBe(false);
+    expect(content[0]?.text).toContain('https://r2/big.jpg');
+  });
+
   it('turns API errors into tool errors the agent can read', async () => {
     const c = await connect(
       fake({
