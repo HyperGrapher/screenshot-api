@@ -2,9 +2,11 @@ name: Demo reset
 
 # Clears what reviewers created (requests, jobs, usage, extra keys, storage targets, renders in R2)
 # and keeps the seeded demo key. Needs repository secrets; see docs/HANDOFF.md.
+# The nightly schedule is switched off for now (the demo account's plan rolls over monthly instead,
+# see API-006). To enable it again, add back:
+#   schedule:
+#     - cron: "17 3 * * *" # 03:17 UTC daily
 on:
-  schedule:
-    - cron: "17 3 * * *" # 03:17 UTC daily
   workflow_dispatch:
 
 permissions:
