@@ -1057,7 +1057,7 @@ func quotaAsyncSetup(t *testing.T, plan auth.Plan) (*API, *memJobs, *fakeJobs) {
 }
 
 func TestAsyncJobsRespectQuotaWhenTheyStart(t *testing.T) {
-	api, _, fj := quotaAsyncSetup(t, auth.Plan{RatePerMinute: 100, MonthlyQuota: 1, MaxConcurrency: 1})
+	api, _, fj := quotaAsyncSetup(t, auth.Plan{RatePerMinute: 100000, MonthlyQuota: 1, MaxConcurrency: 1})
 	var ids []string
 	for i := 0; i < 3; i++ {
 		// distinct urls: three real renders, not three cache hits
