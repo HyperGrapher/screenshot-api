@@ -53,8 +53,10 @@ export const storageRouter = router({
   remove: protectedProcedure
     .input(z.object({ id: z.string().uuid() }))
     .mutation(async ({ ctx, input }) => {
-      await ctx.db
+      const rows = await ctx.db
         .delete(storageTargets)
-        .where(and(eq(storageTargets.id, input.id), eq(storageTargets.userId, ctx.userId)));
+        .where(and(eq(storageTargets.id, input.id), eq(storageTargets.userId, ctx.userId)))
+        .returning({ id: storageTargets.id });
+      if (rows.length === 0) throw new TRPCError({ code: 'NOT_FOUND' });
     }),
 });

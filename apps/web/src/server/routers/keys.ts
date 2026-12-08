@@ -48,10 +48,12 @@ export const keysRouter = router({
   rename: protectedProcedure
     .input(id.extend({ name: z.string().trim().min(1).max(60) }))
     .mutation(async ({ ctx, input }) => {
-      await ctx.db
+      const rows = await ctx.db
         .update(apiKeys)
         .set({ name: input.name })
-        .where(and(eq(apiKeys.id, input.id), eq(apiKeys.userId, ctx.userId)));
+        .where(and(eq(apiKeys.id, input.id), eq(apiKeys.userId, ctx.userId)))
+        .returning({ id: apiKeys.id });
+      if (rows.length === 0) throw new TRPCError({ code: 'NOT_FOUND' });
     }),
 
   revoke: protectedProcedure.input(id).mutation(async ({ ctx, input }) => {
