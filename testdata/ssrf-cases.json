@@ -1,5 +1,5 @@
 {
-  "description": "Shared SSRF guard cases. `dns` maps hostnames to the answers a test resolver returns; unknown hosts do not resolve. expect: blocked (policy refusal), unresolved (navigation failure), allowed.",
+  "description": "Shared SSRF guard cases. `dns` maps hostnames to the answers a test resolver returns; unknown hosts do not resolve. expect: blocked (policy refusal), unresolved (navigation failure), allowed. The Go netguard test (webhooks, user storage) also reads this file: it treats non-http(s) URLs as blocked and accepts unresolved where blocked is expected.",
   "dns": {
     "example.com": ["93.184.216.34"],
     "v6.example": ["2606:4700:4700::1111"],

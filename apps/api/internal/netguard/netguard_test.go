@@ -2,11 +2,16 @@ package netguard
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
+	"os"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -72,3 +77,108 @@ func TestDialRefusesLoopbackEvenForNumericForms(t *testing.T) {
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }
+
+// atonHost emulates the system resolver's inet_aton handling of numeric hosts ("2130706433",
+// "0x7f000001", "0177.0.0.1", "127.1"), which Go passes through to getaddrinfo untouched.
+func atonHost(host string) (netip.Addr, bool) {
+	parts := strings.Split(host, ".")
+	if len(parts) == 0 || len(parts) > 4 {
+		return netip.Addr{}, false
+	}
+	nums := make([]uint64, len(parts))
+	for i, p := range parts {
+		n, err := strconv.ParseUint(p, 0, 32)
+		if err != nil || p == "" {
+			return netip.Addr{}, false
+		}
+		nums[i] = n
+	}
+	var v uint64
+	for i, n := range nums[:len(nums)-1] {
+		if n > 255 {
+			return netip.Addr{}, false
+		}
+		v |= n << (8 * (3 - i))
+	}
+	last := nums[len(nums)-1]
+	if last >= 1<<(8*(4-uint(len(nums)-1))) {
+		return netip.Addr{}, false
+	}
+	v |= last
+	return netip.AddrFrom4([4]byte{byte(v >> 24), byte(v >> 16), byte(v >> 8), byte(v)}), true
+}
+
+// TestSharedSSRFCases holds the Go guard (webhook_url, user storage endpoints) to the same corpus as the
+// browser guard. Policy differences: only http(s) is ever fetched, so the browser's allowed data:/blob:/
+// about: URLs are blocked here; and a host that cannot resolve cannot be connected to, so it satisfies
+// an expectation of "blocked" as well.
+func TestSharedSSRFCases(t *testing.T) {
+	raw, err := os.ReadFile("../../../../testdata/ssrf-cases.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var corpus struct {
+		DNS   map[string][]string `json:"dns"`
+		Cases []struct {
+			Name, URL, Expect string
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &corpus); err != nil {
+		t.Fatal(err)
+	}
+	lookup := func(_ context.Context, host string) ([]netip.Addr, error) {
+		if ip, ok := atonHost(host); ok {
+			return []netip.Addr{ip}, nil
+		}
+		answers, ok := corpus.DNS[host]
+		if !ok {
+			return nil, errors.New("no such host")
+		}
+		out := make([]netip.Addr, 0, len(answers))
+		for _, a := range answers {
+			out = append(out, netip.MustParseAddr(a))
+		}
+		return out, nil
+	}
+	// outcome: the first line of defence (CheckURL) or, failing that, what Control would see on connect.
+	outcome := func(raw string) string {
+		u, err := url.Parse(raw)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+			return "blocked"
+		}
+		if err := CheckURLWith(context.Background(), raw, lookup); err != nil {
+			return "blocked"
+		}
+		host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+		var addrs []netip.Addr
+		if ip, err := netip.ParseAddr(host); err == nil {
+			addrs = []netip.Addr{ip}
+		} else if a, err := lookup(context.Background(), host); err == nil {
+			addrs = a
+		}
+		if len(addrs) == 0 {
+			return "unresolved"
+		}
+		for _, a := range addrs {
+			if BlockedAddr(a) {
+				return "blocked"
+			}
+		}
+		return "allowed"
+	}
+	for _, c := range corpus.Cases {
+		t.Run(c.Name, func(t *testing.T) {
+			want := c.Expect
+			if want == "allowed" && !strings.HasPrefix(c.URL, "http") {
+				want = "blocked" // data:, blob:, about: are not fetchable over http
+			}
+			got := outcome(c.URL)
+			if want == "blocked" && got == "unresolved" {
+				got = "blocked"
+			}
+			if got != want {
+				t.Fatalf("%s: got %s, want %s", c.URL, got, want)
+			}
+		})
+	}
+}
