@@ -286,3 +286,6 @@ export function coerceQuery(
   }
   return out;
 }
+
+/** What the API assumes for an option that is left out, taken from the Zod defaults. */
+export const OPTION_DEFAULTS: Readonly<Record<string, unknown>> = RenderOptionsObject.parse({});

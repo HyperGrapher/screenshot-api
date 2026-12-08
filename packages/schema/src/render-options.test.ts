@@ -6,6 +6,7 @@ import {
   CROSS_FIELD_RULES,
   coerceQuery,
   LIMITS,
+  OPTION_DEFAULTS,
   RenderJob,
   RenderOptions,
   RenderOptionsObject,
@@ -266,4 +267,14 @@ describe('Zod agrees with testdata/option-cases.json', () => {
       expect(RenderOptions.safeParse(input).success).toBe(c.valid);
     });
   }
+});
+
+describe('OPTION_DEFAULTS', () => {
+  it('lists the defaults the API applies', () => {
+    expect(OPTION_DEFAULTS.cache).toBe(true);
+    expect(OPTION_DEFAULTS.block_ads).toBe(true);
+    expect(OPTION_DEFAULTS.full_page).toBe(false);
+    expect(OPTION_DEFAULTS.format).toBe('png');
+    expect(OPTION_DEFAULTS.url).toBeUndefined();
+  });
 });
