@@ -10,7 +10,12 @@ const log = (msg: string, extra: Record<string, unknown> = {}) =>
 
 const flushTelemetry = setupTelemetry();
 const config = loadConfig();
-const engine = createChromiumEngine({ executablePath: config.chromePath, log });
+const engine = createChromiumEngine({
+  executablePath: config.chromePath,
+  maxResponseBytes: config.maxResponseBytes,
+  maxJobBytes: config.maxJobBytes,
+  log,
+});
 await engine.start();
 
 const server = createWorkerServer({

@@ -15,6 +15,8 @@ export interface ChromiumOptions {
   readonly blocking?: boolean;
   /** Cap on wait_for_selector / click_selector / selector waits. Default 10 s. */
   readonly selectorWaitMs?: number;
+  readonly maxResponseBytes?: number;
+  readonly maxJobBytes?: number;
   readonly log?: (msg: string, extra?: Record<string, unknown>) => void;
 }
 
@@ -87,7 +89,12 @@ export function createChromiumEngine(opts: ChromiumOptions): RenderEngine {
           });
           const o = job.options;
           const fetcher = yield* Effect.acquireRelease(
-            Effect.sync(() => createFetcher(guard)),
+            Effect.sync(() =>
+              createFetcher(guard, {
+                maxResponseBytes: opts.maxResponseBytes,
+                maxJobBytes: opts.maxJobBytes,
+              }),
+            ),
             (f) => Effect.promise(() => f.close()),
           );
           const context = yield* newContext(b, contextOptions(o)).pipe(

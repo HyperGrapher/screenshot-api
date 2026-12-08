@@ -19,6 +19,10 @@ export interface WorkerConfig {
   readonly port: number;
   /** Shared bearer token the Go API sends (Flycast in production). */
   readonly workerToken: string;
+  /** Largest single subresource the worker will buffer. */
+  readonly maxResponseBytes: number;
+  /** Everything a single job may download. */
+  readonly maxJobBytes: number;
   readonly storage: StorageConfig;
 }
 
@@ -49,8 +53,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): WorkerConfig {
   if (!Number.isInteger(port) || port < 1 || port > 65_535) {
     throw new ConfigError(`WORKER_PORT must be a port number, got ${env.WORKER_PORT}`);
   }
+  const maxResponseBytes = Number(env.WORKER_MAX_RESPONSE_BYTES ?? 25 * 1024 * 1024);
+  const maxJobBytes = Number(env.WORKER_MAX_JOB_BYTES ?? 100 * 1024 * 1024);
+  for (const [k, v] of [
+    ['WORKER_MAX_RESPONSE_BYTES', maxResponseBytes],
+    ['WORKER_MAX_JOB_BYTES', maxJobBytes],
+  ] as const) {
+    if (!Number.isInteger(v) || v < 1) throw new ConfigError(`${k} must be a positive integer`);
+  }
   return {
     chromePath,
+    maxResponseBytes,
+    maxJobBytes,
     concurrency,
     port,
     workerToken,

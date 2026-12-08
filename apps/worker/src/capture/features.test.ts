@@ -66,6 +66,9 @@ describe.skipIf(!chromePath)('capture features (CHROME_PATH)', () => {
     '/spinner': page(
       '<div style="width:300px;height:300px;background:#00a000"></div><div style="position:fixed;right:10px;top:10px;width:40px;height:40px;background:#c00;animation:s 1s linear infinite"></div><style>@keyframes s{to{transform:rotate(360deg)}}</style>',
     ),
+    '/huge-image': page(
+      '<div style="width:100px;height:100px;background:#00a000"></div><img src="/huge" width="10" height="10">',
+    ),
     '/popup-open': page(
       '<div style="width:100px;height:100px;background:#00a000"></div><script>window.open("/boxes")</script>',
     ),
@@ -165,6 +168,20 @@ describe.skipIf(!chromePath)('capture features (CHROME_PATH)', () => {
         res.statusCode = 302;
         res.setHeader('Location', `/hop/${Number(loop[1]) + 1}`);
         return res.end();
+      }
+      if (url === '/huge') {
+        // ~200 MB streamed in 1 MB chunks, stopped when the worker hangs up
+        res.setHeader('Content-Type', 'image/png');
+        let sent = 0;
+        const chunk = Buffer.alloc(1024 * 1024);
+        const pump = () => {
+          while (sent < 200 && !res.destroyed) {
+            sent++;
+            if (!res.write(chunk)) return void res.once('drain', pump);
+          }
+          res.end();
+        };
+        return pump();
       }
       if (url === '/secret-popup') {
         res.setHeader('Content-Type', 'text/html');
@@ -306,6 +323,13 @@ describe.skipIf(!chromePath)('capture features (CHROME_PATH)', () => {
       const early = await run({ url: u('/delayed'), wait_until_stable: false });
       expect(near(rgb(early.bytes, 50, 50), WHITE)).toBe(true);
     }, 30_000);
+
+    it('a huge subresource does not take the worker down', async () => {
+      const before = process.memoryUsage().rss;
+      const out = await run({ url: u('/huge-image') });
+      expect(near(rgb(out.bytes, 50, 50), GREEN)).toBe(true);
+      expect(process.memoryUsage().rss - before).toBeLessThan(150 * 1024 * 1024);
+    }, 60_000);
 
     describe('popups', () => {
       const guardWithoutSecrets: NetworkGuard = {
