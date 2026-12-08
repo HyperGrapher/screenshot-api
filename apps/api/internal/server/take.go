@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"golang.org/x/sync/singleflight"
 	"io"
 	"log/slog"
 	"net/http"
@@ -286,39 +287,64 @@ func (s *server) render(ctx context.Context, key auth.Key, opts options.Options,
 	}
 
 	telemetry.RecordCache(ctx, false)
-	led := false
 	fctx, flightSpan := telemetry.Start(ctx, "render", attribute.String("format", opts.String("format")))
 	defer flightSpan.End()
-	v, err, _ := s.flight.Do(objectKey, func() (any, error) {
-		led = true
-		began := time.Now()
-		timeout := time.Duration(opts.Float("timeout") * float64(time.Second))
-		// Detached from the first caller: if it disconnects, the others still need the render.
-		jctx, cancel := context.WithTimeout(context.WithoutCancel(fctx), timeout+5*time.Second)
-		defer cancel()
-		res, err := s.Jobs.Submit(jctx, jobs.Job{
-			ID:         newRequestID(),
-			UserID:     key.UserID,
-			CacheKey:   cacheKey,
-			ObjectKey:  objectKey,
-			Options:    opts,
-			TTLSeconds: int(ttl / time.Second),
-			Deadline:   s.Now().Add(timeout),
+
+	// A caller waits for the shared render only as long as its own timeout allows. A follower whose
+	// budget is longer than the leader's retries once as a new flight when the leader ran out of time.
+	timeout := time.Duration(opts.Float("timeout") * float64(time.Second))
+	own := time.NewTimer(timeout)
+	defer own.Stop()
+	for attempt := 0; ; attempt++ {
+		led := false
+		ch := s.flight.DoChan(objectKey, func() (any, error) {
+			led = true
+			return s.submit(fctx, key, opts, cacheKey, objectKey, ttl, timeout)
 		})
-		if err != nil {
-			telemetry.RecordRender(ctx, "error", time.Since(began))
-			return nil, err
+		var res singleflight.Result
+		select {
+		case res = <-ch:
+		case <-own.C:
+			return rendered{}, &jobs.RenderError{Code: "render_timeout", Message: "render deadline exceeded"}
+		case <-ctx.Done():
+			return rendered{}, ctx.Err()
 		}
-		telemetry.RecordRender(ctx, "ok", time.Since(began))
-		return rendered{key: res.Key, size: res.Size, mime: res.Mime, timings: res.Timings}, nil
+		if res.Err != nil {
+			var re *jobs.RenderError
+			if attempt == 0 && !led && errors.As(res.Err, &re) &&
+				(re.Code == "render_timeout" || re.Code == "render_capacity_exceeded") {
+				continue
+			}
+			return rendered{}, res.Err
+		}
+		out := res.Val.(rendered)
+		flightSpan.SetAttributes(attribute.Bool("shared", !led))
+		out.cached = !led // singleflight's shared flag is also true for the leader, so track leadership ourselves
+		return out, nil
+	}
+}
+
+// submit runs one render job for the flight leader.
+func (s *server) submit(fctx context.Context, key auth.Key, opts options.Options, cacheKey, objectKey string, ttl, timeout time.Duration) (any, error) {
+	began := time.Now()
+	// Detached from the first caller: if it disconnects, the others still need the render.
+	jctx, cancel := context.WithTimeout(context.WithoutCancel(fctx), timeout+5*time.Second)
+	defer cancel()
+	res, err := s.Jobs.Submit(jctx, jobs.Job{
+		ID:         newRequestID(),
+		UserID:     key.UserID,
+		CacheKey:   cacheKey,
+		ObjectKey:  objectKey,
+		Options:    opts,
+		TTLSeconds: int(ttl / time.Second),
+		Deadline:   s.Now().Add(timeout),
 	})
 	if err != nil {
-		return rendered{}, err
+		telemetry.RecordRender(fctx, "error", time.Since(began))
+		return nil, err
 	}
-	out := v.(rendered)
-	flightSpan.SetAttributes(attribute.Bool("shared", !led))
-	out.cached = !led // singleflight's shared flag is also true for the leader, so track leadership ourselves
-	return out, nil
+	telemetry.RecordRender(fctx, "ok", time.Since(began))
+	return rendered{key: res.Key, size: res.Size, mime: res.Mime, timings: res.Timings}, nil
 }
 
 func (s *server) respond(w http.ResponseWriter, r *http.Request, reqID, responseType string, out rendered, copied *stored) {

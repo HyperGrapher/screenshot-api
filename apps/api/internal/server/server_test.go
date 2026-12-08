@@ -81,13 +81,22 @@ type fakeJobs struct {
 	store *memStore
 	calls atomic.Int32
 	delay time.Duration
-	err   error
-	last  atomic.Pointer[jobs.Job]
+	// budgeted makes Submit fail with render_timeout when delay exceeds the job's deadline.
+	budgeted bool
+	err      error
+	last     atomic.Pointer[jobs.Job]
 }
 
 func (f *fakeJobs) Submit(_ context.Context, j jobs.Job) (jobs.Result, error) {
 	f.calls.Add(1)
 	f.last.Store(&j)
+	if f.budgeted {
+		// Honour the job's own deadline like the real dispatcher.
+		if wait := time.Until(j.Deadline); wait < f.delay {
+			time.Sleep(wait)
+			return jobs.Result{}, &jobs.RenderError{Code: "render_timeout", Message: "render deadline exceeded"}
+		}
+	}
 	time.Sleep(f.delay)
 	if f.err != nil {
 		return jobs.Result{}, f.err
@@ -254,6 +263,39 @@ func TestSingleflightSharesOneRender(t *testing.T) {
 	}
 	if misses != 1 {
 		t.Fatalf("exactly one request (the one that rendered) should be a MISS, got %d", misses)
+	}
+}
+
+func TestFollowerWithLongerTimeoutIsNotFailedByShortLeader(t *testing.T) {
+	h, _, fj := setup(t)
+	fj.budgeted = true
+	fj.delay = 1500 * time.Millisecond // longer than the leader's 1 s budget, shorter than the follower's
+	leader := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		leader <- get(h, "/v1/take?url=https://example.com&timeout=1", "X-Access-Key", "ak_demo")
+	}()
+	time.Sleep(50 * time.Millisecond)
+	rec := get(h, "/v1/take?url=https://example.com&timeout=30", "X-Access-Key", "ak_demo")
+	if rec.Code != 200 {
+		t.Fatalf("follower got %d: %s", rec.Code, rec.Body.String())
+	}
+	if l := <-leader; l.Code != 503 {
+		t.Fatalf("the short leader should time out, got %d", l.Code)
+	}
+}
+
+func TestFollowerReturnsAtItsOwnDeadline(t *testing.T) {
+	h, _, fj := setup(t)
+	fj.delay = 3 * time.Second
+	go get(h, "/v1/take?url=https://example.com&timeout=30", "X-Access-Key", "ak_demo")
+	time.Sleep(50 * time.Millisecond)
+	began := time.Now()
+	rec := get(h, "/v1/take?url=https://example.com&timeout=1", "X-Access-Key", "ak_demo")
+	if rec.Code != 503 {
+		t.Fatalf("want 503 render_timeout, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if d := time.Since(began); d > 2*time.Second {
+		t.Fatalf("follower waited %s, longer than its own 1s budget", d)
 	}
 }
 
