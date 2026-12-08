@@ -9,6 +9,7 @@ import { blockedCause, type Fetcher } from '../pinned-fetch';
 import { elementShot, MIME, pageShot, pdf } from './output';
 import { loadLazyContent, preparePage } from './page-control';
 import { settle } from './settle';
+import { hostOf, sameSite } from './site';
 
 export interface CaptureDeps {
   readonly guard: NetworkGuard;
@@ -50,6 +51,8 @@ interface CaptureState {
   unresolved: boolean;
   /** Set by the guard route when the main document answered with an allowed redirect. */
   redirectTo?: string;
+  /** Host the customer asked for; follows same-site main-document redirects. Custom headers go here only. */
+  targetHost?: string;
 }
 
 /**
@@ -155,7 +158,7 @@ export async function capture(
   const remainingMs = () => Math.max(0, deadline - Date.now());
   const timings: Record<string, number> = {};
   const page = await context.newPage();
-  const state: CaptureState = { unresolved: false };
+  const state: CaptureState = { unresolved: false, targetHost: o.url ? hostOf(o.url) : undefined };
 
   /** Playwright throws for a popup's first request ("Frame ... is not available"). */
   const isMainDocument = (request: Request): boolean => {
@@ -232,6 +235,9 @@ export async function capture(
         if (!next.ok) return abortRoute(request, next, route);
         if (mainDocument) {
           state.redirectTo = target;
+          // A redirect within the same site is still "the target"; one to another site is not.
+          const next = hostOf(target);
+          if (state.targetHost && next && sameSite(state.targetHost, next)) state.targetHost = next;
           return route.abort('aborted');
         }
         if (hop >= MAX_REDIRECTS) return route.abort('failed');
@@ -261,11 +267,23 @@ export async function capture(
     request: Request,
     url: string,
   ): Promise<Record<string, string>> => {
+    const isNavigation = isMainDocument(request);
     const h: Record<string, string> = {};
     for (const [k, v] of Object.entries(request.headers())) if (!HOP_BY_HOP.has(k)) h[k] = v;
-    for (const [k, v] of Object.entries(o.headers ?? {})) h[k.toLowerCase()] = v;
+    const host = hostOf(url);
+    // Custom headers (Authorization, API tokens) belong to the site that was asked for, not to the
+    // ad, analytics and CDN hosts its pages load.
+    if (state.targetHost && host && sameSite(state.targetHost, host)) {
+      for (const [k, v] of Object.entries(o.headers ?? {})) h[k.toLowerCase()] = v;
+    }
     if (o.user_agent) h['user-agent'] = o.user_agent;
-    const cookies = await context.cookies(url);
+    // Cookies are stored per site, but a browser does not send SameSite=Strict/Lax cookies on
+    // cross-site subresource requests; neither do we.
+    const top = hostOf(page.url()) ?? state.targetHost;
+    const crossSite = !isNavigation && !!top && !!host && !sameSite(top, host);
+    const cookies = (await context.cookies(url)).filter(
+      (c) => !(crossSite && (c.sameSite === 'Strict' || c.sameSite === 'Lax')),
+    );
     if (cookies.length > 0) h.cookie = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
     return h;
   };

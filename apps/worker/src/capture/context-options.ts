@@ -15,7 +15,7 @@ export function contextOptions(o: RenderOptions): BrowserContextOptions {
     colorScheme: o.dark_mode ? 'dark' : 'light',
     reducedMotion: o.reduced_motion ? 'reduce' : 'no-preference',
     userAgent: o.user_agent,
-    extraHTTPHeaders: o.headers,
+    // `headers` are added by the guard route, and only for the target site (see capture/index.ts).
     // A page's CSP would otherwise block the inline <style>/<script> we inject.
     bypassCSP: needsInjection(o),
   };

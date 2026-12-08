@@ -109,7 +109,9 @@ export const RenderOptionsObject = z
       )
       .refine((h) => Object.keys(h).length <= 50, 'at most 50 headers')
       .optional()
-      .describe('Extra request headers. Sent to every origin the page contacts.'),
+      .describe(
+        'Extra request headers. Sent only to the target site (the url you asked for and its same-site redirects and subresources), never to third-party hosts the page loads. Ignored for html and markdown input.',
+      ),
     cookies: z.array(Cookie).max(50).optional(),
 
     // --- delivery ---

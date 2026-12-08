@@ -41,6 +41,9 @@ describe.skipIf(!chromePath)('capture features (CHROME_PATH)', () => {
     selectorWaitMs: 1_500,
   });
   let fixture: Server;
+  let other: Server; // a second site (127.0.0.2) that the first one's pages load resources from
+  let otherBase: string;
+  const seenOther: Array<{ url: string; headers: IncomingMessage['headers'] }> = [];
   let base: string;
   const seen: Array<{ url: string; headers: IncomingMessage['headers'] }> = [];
 
@@ -84,6 +87,9 @@ describe.skipIf(!chromePath)('capture features (CHROME_PATH)', () => {
     '/lazy': page(
       '<div style="height:2400px;background:#eee"></div><div id="lazy" style="height:200px;background:#ccc"></div><div style="height:400px;background:#eee"></div><script>new IntersectionObserver((es)=>es.forEach(e=>{if(e.isIntersecting)e.target.style.background="#00a000"})).observe(document.getElementById("lazy"))</script>',
     ),
+    '/tall-element': page(
+      '<div id="t" style="width:200px;height:60000px;background:#00a000"></div>',
+    ),
     '/tall': page('<div style="height:20000px;background:linear-gradient(#c00,#00c)"></div>'),
     '/banner': page(
       '<div style="height:600px;background:#fff"></div><div id="onetrust-consent-sdk" style="position:fixed;inset:0;background:#c00"></div>',
@@ -109,9 +115,26 @@ describe.skipIf(!chromePath)('capture features (CHROME_PATH)', () => {
   };
 
   beforeAll(async () => {
+    other = createServer((req, res) => {
+      seenOther.push({ url: req.url ?? '/', headers: req.headers });
+      res.setHeader('Content-Type', 'image/gif');
+      res.end(Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64'));
+    }).listen(0, '127.0.0.2');
+    await new Promise((r) => other.once('listening', r));
+    otherBase = `http://127.0.0.2:${(other.address() as AddressInfo).port}`;
     fixture = createServer((req, res) => {
       const url = req.url ?? '/';
       seen.push({ url, headers: req.headers });
+      if (url === '/xsite') {
+        res.setHeader('Content-Type', 'text/html');
+        return res.end(page(`<img src="/same.gif"><img src="${otherBase}/third.gif">`));
+      }
+      if (url === '/same.gif') {
+        res.setHeader('Content-Type', 'image/gif');
+        return res.end(
+          Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64'),
+        );
+      }
       if (url === '/echo') {
         res.setHeader('Content-Type', 'text/html');
         const h = req.headers;
@@ -203,6 +226,8 @@ describe.skipIf(!chromePath)('capture features (CHROME_PATH)', () => {
   afterAll(async () => {
     fixture?.closeAllConnections();
     fixture?.close();
+    other?.closeAllConnections();
+    other?.close();
     await engine.stop();
   });
 
@@ -306,6 +331,19 @@ describe.skipIf(!chromePath)('capture features (CHROME_PATH)', () => {
       expect(webpDims(webp.bytes)).toEqual({ w: 400, h: 3000 });
       const webpHi = await run({ url: u('/lazy'), format: 'webp', device_scale_factor: 2 });
       expect(webpDims(webpHi.bytes)).toEqual({ w: 800, h: 600 });
+      // webp cannot encode 16,384, and a high device scale shrinks the cap in CSS pixels
+      const tallWebp = await run({ url: u('/tall'), full_page: true, format: 'webp' });
+      expect(webpDims(tallWebp.bytes).h).toBeLessThanOrEqual(16_383);
+      const tallHi = await run({
+        url: u('/tall'),
+        full_page: true,
+        device_scale_factor: 4,
+        viewport_width: 1000,
+        viewport_height: 800,
+      });
+      expect(dims(tallHi.bytes).h).toBe(16_384);
+      const hugeEl = await run({ url: u('/tall-element'), selector: '#t' });
+      expect(dims(hugeEl.bytes).h).toBe(LIMITS.maxFullPageHeight);
       const elHi = await run({
         url: u('/element'),
         selector: '#card',
@@ -330,6 +368,39 @@ describe.skipIf(!chromePath)('capture features (CHROME_PATH)', () => {
       expect(near(rgb(out.bytes, 50, 50), GREEN)).toBe(true);
       expect(process.memoryUsage().rss - before).toBeLessThan(150 * 1024 * 1024);
     }, 60_000);
+
+    describe('target-site scoping', () => {
+      it('custom headers stay on the target site', async () => {
+        seen.length = 0;
+        seenOther.length = 0;
+        await run({ url: u('/xsite'), headers: { 'X-Secret': 'token' } });
+        const same = seen.find((r) => r.url === '/same.gif');
+        expect(same?.headers['x-secret']).toBe('token');
+        expect(seenOther.length).toBeGreaterThan(0); // the third-party image was fetched...
+        expect(seenOther.every((r) => r.headers['x-secret'] === undefined)).toBe(true); // ...without the header
+      }, 30_000);
+
+      it('SameSite=Strict cookies are not sent on cross-site subresource requests', async () => {
+        seen.length = 0;
+        seenOther.length = 0;
+        await run({
+          url: u('/xsite'),
+          cookies: [
+            { name: 'strict', value: '1', domain: '127.0.0.2', path: '/', same_site: 'Strict' },
+            {
+              name: 'plain',
+              value: '1',
+              domain: '127.0.0.2',
+              path: '/',
+              same_site: 'None',
+              secure: false,
+            },
+          ],
+        });
+        const third = seenOther.find((r) => r.url === '/third.gif');
+        expect(String(third?.headers.cookie ?? '')).not.toContain('strict=1');
+      }, 30_000);
+    });
 
     describe('popups', () => {
       const guardWithoutSecrets: NetworkGuard = {
