@@ -49,7 +49,7 @@ const documented = new Set(
 );
 const missing = [...names].filter((n) => !documented.has(n) && !ignore.has(n)).sort();
 if (missing.length > 0) {
-  console.error(`Not in .env.example: ${missing.join(', ')}`);
+  process.stderr.write(`Not in .env.example: ${missing.join(', ')}` + '\n');
   process.exit(1);
 }
-console.log(`.env.example covers all ${names.size} variables the code reads.`);
+process.stdout.write(`.env.example covers all ${names.size} variables the code reads.\n`);
