@@ -110,8 +110,21 @@ describe('client', () => {
     expect(last?.key).toBe('ak');
     expect(JSON.parse(last?.body ?? '{}')).toEqual({
       url: 'https://example.com',
+      async: false,
       response_type: 'binary',
     });
+  });
+  it('take and takeJson stay synchronous even if async or webhook_url sneak in', async () => {
+    const sneaky = { url: 'https://example.com', async: true, webhook_url: 'https://h.test/x' };
+    await client().takeJson(sneaky as never);
+    expect(JSON.parse(seen.at(-1)?.body ?? '{}')).toEqual({
+      url: 'https://example.com',
+      async: false,
+      response_type: 'json',
+    });
+    await client().take(sneaky as never);
+    expect(JSON.parse(seen.at(-1)?.body ?? '{}')).toMatchObject({ async: false });
+    expect(JSON.parse(seen.at(-1)?.body ?? '{}')).not.toHaveProperty('webhook_url');
   });
   it('takeJson, takeAsync and getJob', async () => {
     expect((await client().takeJson({ url: 'https://example.com' })).url).toBe('https://r2/x');

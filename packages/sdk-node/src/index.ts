@@ -63,6 +63,8 @@ export interface SignedUrlOptions {
 }
 
 type Opts = RenderOptionsInput;
+/** `take` and `takeJson` are synchronous; use `takeAsync` for queued renders. */
+type SyncOpts = Omit<RenderOptionsInput, 'async' | 'webhook_url'>;
 
 export class ScreenshotClient {
   readonly #cfg: Required<Pick<ClientConfig, 'timeoutMs'>> & ClientConfig;
@@ -73,14 +75,24 @@ export class ScreenshotClient {
   }
 
   /** Render and return the file bytes. */
-  async take(options: Opts): Promise<Buffer> {
-    const res = await this.#post({ ...options, response_type: 'binary' });
+  async take(options: SyncOpts): Promise<Buffer> {
+    const res = await this.#post({
+      ...options,
+      async: false,
+      webhook_url: undefined,
+      response_type: 'binary',
+    });
     return Buffer.from(await res.arrayBuffer());
   }
 
   /** Render and return a presigned download URL plus metadata. */
-  async takeJson(options: Opts): Promise<JsonResult> {
-    const res = await this.#post({ ...options, response_type: 'json' });
+  async takeJson(options: SyncOpts): Promise<JsonResult> {
+    const res = await this.#post({
+      ...options,
+      async: false,
+      webhook_url: undefined,
+      response_type: 'json',
+    });
     return (await res.json()) as JsonResult;
   }
 

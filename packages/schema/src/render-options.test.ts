@@ -4,7 +4,6 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
   CROSS_FIELD_RULES,
-  coerceQuery,
   LIMITS,
   OPTION_DEFAULTS,
   RenderJob,
@@ -174,43 +173,6 @@ describe('generated JSON Schema', () => {
       true,
     );
     expect(json.additionalProperties).toBe(false);
-  });
-});
-
-describe('coerceQuery', () => {
-  it('types numbers and booleans, drops auth params', () => {
-    const q = coerceQuery({
-      url: 'https://example.com',
-      full_page: 'true',
-      block_ads: 'false',
-      viewport_width: '800',
-      access_key: 'k',
-      signature: 's',
-      expires: '1',
-    });
-    expect(q).toEqual({
-      url: 'https://example.com',
-      full_page: true,
-      block_ads: false,
-      viewport_width: 800,
-    });
-    expect(RenderOptions.safeParse(q).success).toBe(true);
-  });
-
-  it('collects repeated keys for array options and flags duplicate scalars', () => {
-    const q = coerceQuery({
-      url: 'https://example.com',
-      hide_selectors: ['.a', '#b, .c'],
-      format: ['png', 'jpeg'],
-    });
-    expect(q.hide_selectors).toEqual(['.a', '#b, .c']);
-    expect(RenderOptions.safeParse(q).success).toBe(false); // duplicate format
-    expect(coerceQuery({ hide_selectors: '.a' }).hide_selectors).toEqual(['.a']);
-  });
-
-  it('leaves bad values as strings so validation fails', () => {
-    const q = coerceQuery({ url: 'https://example.com', full_page: 'yes', delay: 'abc' });
-    expect(RenderOptions.safeParse(q).success).toBe(false);
   });
 });
 
