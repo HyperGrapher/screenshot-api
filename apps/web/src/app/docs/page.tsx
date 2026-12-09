@@ -121,6 +121,18 @@ export default function DocsPage() {
           your secret) covers <code>t + "." + body</code>. Failed deliveries retry after 1 min, 5
           min, 30 min and 2 h.
         </p>
+        <p className="text-sm">The JSON body of a delivery:</p>
+        <pre className="bg-muted overflow-auto rounded-md p-3 text-xs">
+          {`{
+  "event": "job.completed",        // or "job.failed"
+  "job_id": "…",
+  "status": "succeeded",           // or "failed"
+  "status_url": "/v1/jobs/…",
+  "finished_at": "2026-01-01T00:00:00Z",
+  "result": { "url": "…", "expires_at": "…" },   // on success
+  "error": { "code": "…", "message": "…" }       // on failure
+}`}
+        </pre>
       </section>
 
       <section className="grid gap-3">

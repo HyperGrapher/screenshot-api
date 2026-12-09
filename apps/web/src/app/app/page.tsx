@@ -64,8 +64,16 @@ export default function OverviewPage() {
           value={`${Math.round(data.stats.cacheHitRate * 100)}%`}
           hint={`${fmtNum(data.stats.total)} requests`}
         />
-        <Stat label="Latency p50 (14d)" value={fmtMs(data.stats.p50)} hint="uncached, successful" />
-        <Stat label="Latency p95 (14d)" value={fmtMs(data.stats.p95)} hint="uncached, successful" />
+        <Stat
+          label="Latency p50 (14d)"
+          value={fmtMs(data.stats.p50)}
+          hint="uncached renders, excludes async 202s"
+        />
+        <Stat
+          label="Latency p95 (14d)"
+          value={fmtMs(data.stats.p95)}
+          hint="uncached renders, excludes async 202s"
+        />
       </div>
 
       <Card>
@@ -89,30 +97,54 @@ export default function OverviewPage() {
       <Card>
         <CardHeader>
           <CardTitle>Requests per day</CardTitle>
-          <CardDescription>Last 14 days; errors in red.</CardDescription>
+          <CardDescription>
+            Last 14 days. Red: responses with status 400 or more (rate limits and invalid requests
+            included).
+          </CardDescription>
         </CardHeader>
         <CardContent>
-          {data.perDay.length === 0 ? (
+          {data.stats.total === 0 ? (
             <p className="text-muted-foreground text-sm">No requests yet. Try the playground.</p>
           ) : (
-            <div className="flex h-40 items-end gap-1.5" role="img" aria-label="Requests per day">
-              {data.perDay.map((d) => (
-                <div
-                  key={d.day}
-                  className="group flex h-full max-w-14 flex-1 flex-col justify-end"
-                  title={`${d.day}: ${d.total} requests, ${d.errors} errors`}
-                >
+            <>
+              <table className="sr-only">
+                <caption>Requests per day</caption>
+                <thead>
+                  <tr>
+                    <th>Day</th>
+                    <th>Requests</th>
+                    <th>Errors</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.perDay.map((d) => (
+                    <tr key={d.day}>
+                      <td>{d.day}</td>
+                      <td>{d.total}</td>
+                      <td>{d.errors}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <div className="flex h-40 items-end gap-1.5" aria-hidden="true">
+                {data.perDay.map((d) => (
                   <div
-                    className="bg-destructive/80"
-                    style={{ height: `${(d.errors / max) * 100}%` }}
-                  />
-                  <div
-                    className="bg-primary"
-                    style={{ height: `${((d.total - d.errors) / max) * 100}%` }}
-                  />
-                </div>
-              ))}
-            </div>
+                    key={d.day}
+                    className="group flex h-full max-w-14 flex-1 flex-col justify-end"
+                    title={`${d.day}: ${d.total} requests, ${d.errors} errors`}
+                  >
+                    <div
+                      className="bg-destructive/80"
+                      style={{ height: `${(d.errors / max) * 100}%` }}
+                    />
+                    <div
+                      className="bg-primary"
+                      style={{ height: `${((d.total - d.errors) / max) * 100}%` }}
+                    />
+                  </div>
+                ))}
+              </div>
+            </>
           )}
         </CardContent>
       </Card>

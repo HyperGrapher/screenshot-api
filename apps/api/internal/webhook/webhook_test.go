@@ -121,6 +121,9 @@ func TestFailedJobPayload(t *testing.T) {
 	var p map[string]any
 	_ = json.Unmarshal(body, &p)
 	e, _ := p["error"].(map[string]any)
+	if msg, _ := e["message"].(string); msg == "" {
+		t.Fatalf("failure payload has no error.message: %v", p)
+	}
 	if p["event"] != "job.failed" || e["code"] != "navigation_failed" || p["result"] != nil {
 		t.Fatalf("payload %s", body)
 	}

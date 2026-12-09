@@ -18,16 +18,6 @@ import (
 // asyncSlack is how long a queued async job may wait for a concurrency slot beyond its own timeout.
 const asyncSlack = 5 * time.Minute
 
-var failureMessages = map[string]string{
-	"navigation_failed":        "The page could not be loaded.",
-	"selector_not_found":       "The selector did not match any element.",
-	"blocked_destination":      "The destination is not allowed.",
-	"render_timeout":           "The render did not finish in time.",
-	"storage_upload_failed":    "The render could not be copied to your storage target.",
-	"render_capacity_exceeded": "No render capacity was available in time.",
-	"quota_exceeded":           "The monthly render quota was used up before the job started.",
-}
-
 // accept stores the job, answers 202 and renders in the background. Quota and rate limit were
 // already checked; the concurrency slot is taken by the background run.
 func (s *server) accept(w http.ResponseWriter, reqID string, key auth.Key, opts options.Options, log *slog.Logger) {
@@ -233,11 +223,7 @@ func (s *server) getJob(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	case async.Failed:
-		msg := failureMessages[job.ErrorCode]
-		if msg == "" {
-			msg = "The render failed."
-		}
-		body["error"] = map[string]any{"code": job.ErrorCode, "message": msg}
+		body["error"] = map[string]any{"code": job.ErrorCode, "message": async.FailureMessage(job.ErrorCode)}
 	}
 	w.Header().Set("X-Request-Id", reqID)
 	writeJSON(w, http.StatusOK, body)
