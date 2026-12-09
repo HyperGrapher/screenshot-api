@@ -140,11 +140,34 @@ describe('storage options', () => {
   });
 });
 
+describe('input bounds', () => {
+  const ok = (o: Record<string, unknown>) => RenderOptions.safeParse(o).success;
+  it('html and markdown stop at maxInputChars', () => {
+    expect(ok({ html: 'a'.repeat(LIMITS.maxInputChars) })).toBe(true);
+    expect(ok({ html: 'a'.repeat(LIMITS.maxInputChars + 1) })).toBe(false);
+    expect(ok({ markdown: 'a'.repeat(LIMITS.maxInputChars + 1) })).toBe(false);
+  });
+  it('cache_ttl, user_agent, headers and storage_path have upper bounds', () => {
+    const url = 'https://example.com';
+    expect(ok({ url, cache_ttl: LIMITS.maxCacheTtlSeconds })).toBe(true);
+    expect(ok({ url, cache_ttl: LIMITS.maxCacheTtlSeconds + 1 })).toBe(false);
+    expect(ok({ url, user_agent: 'a'.repeat(512) })).toBe(true);
+    expect(ok({ url, user_agent: 'a'.repeat(513) })).toBe(false);
+    const headers = (n: number) =>
+      Object.fromEntries(Array.from({ length: n }, (_, i) => [`X-H${i}`, 'v']));
+    expect(ok({ url, headers: headers(50) })).toBe(true);
+    expect(ok({ url, headers: headers(51) })).toBe(false);
+    const storage = '123e4567-e89b-42d3-a456-426614174000';
+    expect(ok({ url, storage, storage_path: 'a'.repeat(512) })).toBe(true);
+    expect(ok({ url, storage, storage_path: 'a'.repeat(513) })).toBe(false);
+  });
+});
+
 describe('page-control options', () => {
   it('bounds injected CSS/JS at 100 KB', () => {
-    expect(parse({ styles: 'a'.repeat(LIMITS.maxInjectBytes) }).success).toBe(true);
-    expect(parse({ styles: 'a'.repeat(LIMITS.maxInjectBytes + 1) }).success).toBe(false);
-    expect(parse({ scripts: 'a'.repeat(LIMITS.maxInjectBytes + 1) }).success).toBe(false);
+    expect(parse({ styles: 'a'.repeat(LIMITS.maxInjectChars) }).success).toBe(true);
+    expect(parse({ styles: 'a'.repeat(LIMITS.maxInjectChars + 1) }).success).toBe(false);
+    expect(parse({ scripts: 'a'.repeat(LIMITS.maxInjectChars + 1) }).success).toBe(false);
   });
 
   it('validates selectors, headers and cookies', () => {

@@ -19,8 +19,8 @@ const fake = (over: Partial<Renderer> = {}): Renderer => ({
       cache_hit: false,
     };
   },
-  take: async (o) => {
-    calls.push(['take', o]);
+  download: async (url) => {
+    calls.push(['download', { url }]);
     return Buffer.from([1, 2, 3]);
   },
   ...over,
@@ -63,8 +63,9 @@ describe('tools', () => {
       data: Buffer.from([1, 2, 3]).toString('base64'),
     });
     expect(text?.text).toContain('https://r2/x.jpg');
-    // identical options on both calls so the second is a cache hit
-    expect(calls[0]?.[1]).toEqual(calls[1]?.[1]);
+    // one API call per tool call; the bytes come from the presigned URL
+    expect(calls.map((c) => c[0])).toEqual(['json', 'download']);
+    expect(calls[1]?.[1]).toEqual({ url: 'https://r2/x.jpg' });
     expect(calls[0]?.[1]).toMatchObject({
       url: 'https://example.com',
       full_page: true,
@@ -108,7 +109,7 @@ describe('tools', () => {
           size: 3_000_000,
           cache_hit: false,
         }),
-        take: async () => {
+        download: async () => {
           throw new Error('must not download a render that is too large to return');
         },
       }),
@@ -156,6 +157,23 @@ describe('http transport', () => {
       );
       expect((await c.listTools()).tools).toHaveLength(3);
       await c.close();
+    } finally {
+      app.close();
+    }
+  });
+});
+
+describe('http host check', () => {
+  it('rejects a Host header that is not allowed', async () => {
+    const app = createHttpApp('http://127.0.0.1:1', { allowedHosts: ['localhost:1'] });
+    await new Promise<void>((r) => app.listen(0, '127.0.0.1', r));
+    const port = (app.address() as AddressInfo).port;
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/mcp`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer ak_test' },
+      });
+      expect(res.status).toBe(403);
     } finally {
       app.close();
     }

@@ -96,6 +96,19 @@ export class ScreenshotClient {
     return (await res.json()) as JsonResult;
   }
 
+  /** Fetch a presigned `url` from `takeJson` (a plain GET: no key, no API call, no rate limit). */
+  async download(url: string): Promise<Buffer> {
+    const res = await fetch(url, { signal: AbortSignal.timeout(this.#cfg.timeoutMs) });
+    if (!res.ok) {
+      throw new ScreenshotError(
+        'download_failed',
+        `Download failed (HTTP ${res.status}).`,
+        res.status,
+      );
+    }
+    return Buffer.from(await res.arrayBuffer());
+  }
+
   /** Queue a render. Poll `getJob`, or pass `webhookUrl` to be called when it finishes. */
   async takeAsync(options: Opts, extra: { webhookUrl?: string } = {}): Promise<AsyncAccepted> {
     const res = await this.#post({

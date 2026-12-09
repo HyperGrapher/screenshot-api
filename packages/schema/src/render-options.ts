@@ -8,7 +8,8 @@ export const LIMITS = {
   maxOutputBytes: 25 * 1024 * 1024,
   maxJobSeconds: 60,
   maxCacheTtlSeconds: 30 * 24 * 3600,
-  maxInjectBytes: 100 * 1024,
+  /** Injected CSS/JS, in characters. */
+  maxInjectChars: 100 * 1024,
   /** html / markdown input, in characters (JSON Schema counts characters, not bytes). */
   maxInputChars: 2 * 1024 * 1024,
 } as const;
@@ -20,7 +21,7 @@ export const ResponseType = z.enum(['binary', 'json', 'redirect']);
 export type ResponseType = z.infer<typeof ResponseType>;
 
 const Selector = z.string().min(1).max(500);
-const Inject = z.string().max(LIMITS.maxInjectBytes);
+const Inject = z.string().max(LIMITS.maxInjectChars);
 
 export const Cookie = z
   .object({

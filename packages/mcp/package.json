@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
+    "@repo/schema": "workspace:*",
     "@repo/sdk-node": "workspace:*",
     "zod": "catalog:"
   },

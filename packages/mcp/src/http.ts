@@ -14,12 +14,17 @@ const bearer = (req: IncomingMessage): string | null =>
  * Streamable HTTP at `/mcp`. Stateless: every request gets its own server, and the caller's own
  * access key (`Authorization: Bearer <access key>`) is what talks to the API.
  */
-export function createHttpApp(baseUrl: string) {
+export function createHttpApp(baseUrl: string, opts: { allowedHosts?: string[] } = {}) {
+  const allowed = opts.allowedHosts?.map((h) => h.toLowerCase());
   return createHttpServer(async (req: IncomingMessage, res: ServerResponse) => {
     const send = (status: number, message: string) => {
       res.writeHead(status, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32000, message }, id: null }));
     };
+    // DNS-rebinding guard: a browser page on another origin must not reach a loopback server.
+    if (allowed && !allowed.includes((req.headers.host ?? '').toLowerCase())) {
+      return send(403, 'Host not allowed');
+    }
     if (new URL(req.url ?? '/', 'http://x').pathname !== '/mcp') return send(404, 'Not found');
     if (req.method !== 'POST') return send(405, 'Method not allowed (stateless server: POST only)');
     const key = bearer(req);
