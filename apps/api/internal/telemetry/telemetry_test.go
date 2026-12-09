@@ -25,11 +25,13 @@ func setup(t *testing.T) *tracetest.SpanRecorder {
 
 func TestMiddlewareContinuesIncomingTraceAndExposesTraceID(t *testing.T) {
 	rec := setup(t)
-	h := Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/take", func(w http.ResponseWriter, r *http.Request) {
 		_, child := Start(r.Context(), "auth")
 		child.End()
 		w.WriteHeader(http.StatusTeapot)
-	}))
+	})
+	h := Middleware(mux)
 	req := httptest.NewRequest("GET", "/v1/take", nil)
 	req.Header.Set("traceparent", "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01")
 	w := httptest.NewRecorder()
@@ -52,9 +54,20 @@ func TestMiddlewareContinuesIncomingTraceAndExposesTraceID(t *testing.T) {
 }
 
 func TestRouteNameHasLowCardinality(t *testing.T) {
-	r := httptest.NewRequest("GET", "/v1/jobs/abc123", nil)
-	if got := routeOf(r); got != "/v1/jobs/{id}" {
-		t.Fatalf("got %q", got)
+	rec := setup(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/jobs/{id}", func(http.ResponseWriter, *http.Request) {})
+	h := Middleware(mux)
+	for _, path := range []string{"/v1/jobs/abc123", "/random/123", "/wp-login.php"} {
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", path, nil))
+	}
+	var names []string
+	for _, sp := range rec.Ended() {
+		names = append(names, sp.Name())
+	}
+	want := []string{"GET /v1/jobs/{id}", "GET other", "GET other"}
+	if strings.Join(names, "|") != strings.Join(want, "|") {
+		t.Fatalf("span names %v, want %v", names, want)
 	}
 }
 

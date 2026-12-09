@@ -289,7 +289,6 @@ func (s *server) render(ctx context.Context, key auth.Key, opts options.Options,
 		}
 	}
 
-	telemetry.RecordCache(ctx, false)
 	fctx, flightSpan := telemetry.Start(ctx, "render", attribute.String("format", opts.String("format")))
 	defer flightSpan.End()
 
@@ -308,6 +307,7 @@ func (s *server) render(ctx context.Context, key auth.Key, opts options.Options,
 		select {
 		case res = <-ch:
 		case <-own.C:
+			s.recordMiss(ctx, opts)
 			return rendered{}, &jobs.RenderError{Code: "render_timeout", Message: "render deadline exceeded"}
 		case <-ctx.Done():
 			return rendered{}, ctx.Err()
@@ -318,12 +318,25 @@ func (s *server) render(ctx context.Context, key auth.Key, opts options.Options,
 				(re.Code == "render_timeout" || re.Code == "render_capacity_exceeded") {
 				continue
 			}
+			s.recordMiss(ctx, opts)
 			return rendered{}, res.Err
 		}
 		out := res.Val.(rendered)
 		flightSpan.SetAttributes(attribute.Bool("shared", !led))
 		out.cached = !led // singleflight's shared flag is also true for the leader, so track leadership ourselves
+		// Same answer as the X-Cache header: a follower that shared a render is a hit. cache=false
+		// callers never looked, so they are not counted.
+		if opts.Bool("cache") {
+			telemetry.RecordCache(ctx, out.cached)
+		}
 		return out, nil
+	}
+}
+
+// recordMiss counts a lookup that ended without a cached answer (callers that skip the cache are not counted).
+func (s *server) recordMiss(ctx context.Context, opts options.Options) {
+	if opts.Bool("cache") {
+		telemetry.RecordCache(ctx, false)
 	}
 }
 

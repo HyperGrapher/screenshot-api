@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/nats-io/nats.go"
 )
 
 type fakeRenderer func(ctx context.Context, job Job) (Result, error)
@@ -197,5 +199,51 @@ func TestResetConnectionRetriesAreCapped(t *testing.T) {
 	}
 	if n.Load() != maxConnectionLosses {
 		t.Fatalf("attempts = %d, want %d", n.Load(), maxConnectionLosses)
+	}
+}
+
+func TestLargeHTMLJobFitsPayload(t *testing.T) {
+	// 2 Mi `<` characters: 12.6 MB when HTML-escaped, 2 MiB as sent.
+	big := strings.Repeat("<", 2<<20)
+	var got atomic.Int64
+	q := newQ(t, fakeRenderer(func(_ context.Context, j Job) (Result, error) {
+		got.Store(int64(len(j.Options["html"].(string))))
+		return Result{Key: "k"}, nil
+	}), 1)
+	j := job("lt", 10*time.Second)
+	j.Options = map[string]any{"html": big}
+	if _, err := submit(q, j); err != nil {
+		t.Fatal(err)
+	}
+	if got.Load() != int64(len(big)) {
+		t.Fatalf("worker saw %d, want %d", got.Load(), len(big))
+	}
+}
+
+func TestOversizedJobIsRejectedAsInvalid(t *testing.T) {
+	q := newQ(t, fakeRenderer(func(context.Context, Job) (Result, error) { return Result{Key: "k"}, nil }), 1)
+	j := job("huge", 10*time.Second)
+	j.Options = map[string]any{"html": strings.Repeat("x", maxPayload)}
+	_, err := submit(q, j)
+	var re *RenderError
+	if !errors.As(err, &re) || re.Code != "invalid_options" {
+		t.Fatalf("got %v, want invalid_options", err)
+	}
+}
+
+func TestJobWithNoWaiterIsNotRendered(t *testing.T) {
+	var n atomic.Int32
+	q := newQ(t, fakeRenderer(func(context.Context, Job) (Result, error) {
+		n.Add(1)
+		return Result{Key: "k"}, nil
+	}), 1)
+	// Publish straight to the stream, as a message left over from before a restart would be.
+	data, _ := encodeJob(job("orphan", 10*time.Second))
+	if _, err := q.js.PublishMsg(context.Background(), &nats.Msg{Subject: subject, Data: data, Header: nats.Header{}}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(500 * time.Millisecond)
+	if n.Load() != 0 {
+		t.Fatalf("renderer called %d times for a job nobody waits for", n.Load())
 	}
 }

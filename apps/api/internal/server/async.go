@@ -269,20 +269,47 @@ func (a *API) Resume(ctx context.Context) {
 		return
 	}
 	for _, job := range pending {
-		key, err := s.KeyByID(ctx, job.APIKeyID)
-		if err != nil {
-			slog.Error("resume: key lookup", "err", err, "job_id", job.ID)
-			_ = s.Async.Update(ctx, job.ID, async.Failed, "", "internal_error")
-			continue
-		}
-		slog.Info("resuming job", "job_id", job.ID)
 		s.bg.Add(1)
 		go func() {
 			defer s.bg.Done()
+			key, ok := s.resumeKey(ctx, job)
+			if !ok {
+				return
+			}
+			slog.Info("resuming job", "job_id", job.ID)
 			s.runAsync(job, key)
 		}()
 	}
 }
+
+// resumeKey looks up the key of an unfinished job. A key that is gone or revoked fails the job; any
+// other error (the database is briefly unavailable at startup) is retried with a backoff, and the job
+// stays queued if it never succeeds, so the next start picks it up again.
+func (s *server) resumeKey(ctx context.Context, job async.Job) (auth.Key, bool) {
+	delay := resumeRetryDelay
+	for attempt := 0; attempt < 5; attempt++ {
+		key, err := s.KeyByID(ctx, job.APIKeyID)
+		if err == nil {
+			return key, true
+		}
+		if errors.Is(err, auth.ErrNotFound) {
+			slog.Warn("resume: key is gone or revoked", "job_id", job.ID)
+			_ = s.Async.Update(ctx, job.ID, async.Failed, "", "invalid_access_key")
+			return auth.Key{}, false
+		}
+		slog.Error("resume: key lookup", "err", err, "job_id", job.ID, "attempt", attempt+1)
+		select {
+		case <-time.After(delay):
+			delay *= 2
+		case <-ctx.Done():
+			return auth.Key{}, false
+		}
+	}
+	return auth.Key{}, false
+}
+
+// resumeRetryDelay is the first backoff between key lookups of a resumed job.
+var resumeRetryDelay = time.Second
 
 // Wait blocks until background jobs finish (used at shutdown).
 func (a *API) Wait() { a.s.bg.Wait() }
