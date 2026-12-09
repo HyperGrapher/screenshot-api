@@ -20,11 +20,13 @@ if [ -n "${CLAUDE_ENV_FILE:-}" ]; then
 fi
 
 # --- Postgres -----------------------------------------------------------------
-service postgresql start >/dev/null
+# A Postgres problem must not stop the dependency installs below.
+service postgresql start >/dev/null || echo "session-start: postgres failed to start" >&2
 for _ in $(seq 1 30); do
   pg_isready -q -h localhost -p 5432 && break
   sleep 1
 done
+pg_isready -q -h localhost -p 5432 || echo "session-start: postgres is not accepting connections" >&2
 
 # --- JS (pnpm workspace) ------------------------------------------------------
 hashes=node_modules/.session-start.sha256

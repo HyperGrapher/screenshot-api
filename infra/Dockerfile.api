@@ -1,6 +1,6 @@
-# Build context: repository root (see docs/DEPLOY.md).
-FROM golang:1.24 AS build
-ENV GOTOOLCHAIN=auto CGO_ENABLED=0
+# Build context: repository root. The Go version matches apps/api/go.mod, so no toolchain is downloaded.
+FROM golang:1.27.4 AS build
+ENV GOTOOLCHAIN=local CGO_ENABLED=0
 WORKDIR /src
 COPY apps/api/go.mod apps/api/go.sum ./
 RUN go mod download
@@ -9,5 +9,8 @@ RUN go build -trimpath -ldflags="-s -w" -o /out/api ./cmd/api
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/api /api
-# NATS JetStream's file store lives on the mounted volume (see fly.api.toml).
+# NATS JetStream's file store lives on a volume mounted at /data.
+ENV NATS_STORE_DIR=/data/nats PORT=8080
+VOLUME /data
+EXPOSE 8080
 ENTRYPOINT ["/api"]

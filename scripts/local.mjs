@@ -1,12 +1,18 @@
 // `pnpm local`: runs the Go API, the worker and the dashboard together with prefixed logs. Ctrl+C stops all.
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const say = (s) => process.stdout.write(`${s}\n`);
 
 const root = fileURLToPath(new URL('..', import.meta.url));
+// Build the API first and run the binary: killing `go run` would leave the compiled child behind.
+const apiBin = `${root}apps/api/tmp/api${process.platform === 'win32' ? '.exe' : ''}`;
+execFileSync('go', ['build', '-o', apiBin, './cmd/api'], {
+  cwd: `${root}apps/api`,
+  stdio: 'inherit',
+});
 const children = [
-  ['api   ', 'go', ['run', './cmd/api'], `${root}apps/api`],
+  ['api   ', apiBin, [], `${root}apps/api`],
   ['worker', 'pnpm', ['--filter', '@repo/worker', 'start'], root],
   ['web   ', 'pnpm', ['--filter', '@repo/web', 'dev'], root],
 ].map(([name, cmd, args, cwd]) => {

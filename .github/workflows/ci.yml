@@ -42,6 +42,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
+      - name: .env.example lists every variable the code reads
+        run: node scripts/check-env.mjs
       - run: pnpm typecheck
       - run: pnpm --filter @repo/db migrate
       - run: pnpm test
