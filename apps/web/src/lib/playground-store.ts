@@ -8,7 +8,6 @@ export interface PlaygroundState {
   set: (key: string, value: string) => void;
   unset: (key: string) => void;
   setMode: (m: PlaygroundState['mode']) => void;
-  reset: () => void;
 }
 
 const initial = { mode: 'url' as const, values: { url: 'https://example.com' } };
@@ -26,7 +25,6 @@ export const usePlayground = create<PlaygroundState>((set) => ({
       const { url: _u, html: _h, markdown: _m, ...rest } = s.values;
       return { mode, values: { ...rest, [mode]: mode === 'url' ? 'https://example.com' : '' } };
     }),
-  reset: () => set(initial),
 }));
 
 /** Non-empty values only. */

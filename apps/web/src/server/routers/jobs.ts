@@ -1,6 +1,6 @@
 import 'server-only';
 import { jobs, webhookDeliveries } from '@repo/db';
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { desc, eq, inArray } from 'drizzle-orm';
 import { protectedProcedure, router } from '../trpc';
 
 export const jobsRouter = router({
@@ -23,11 +23,9 @@ export const jobsRouter = router({
       .select()
       .from(webhookDeliveries)
       .where(
-        and(
-          inArray(
-            webhookDeliveries.jobId,
-            rows.map((r) => r.id),
-          ),
+        inArray(
+          webhookDeliveries.jobId,
+          rows.map((r) => r.id),
         ),
       )
       .orderBy(webhookDeliveries.attempt);

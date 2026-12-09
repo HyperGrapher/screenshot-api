@@ -1,6 +1,6 @@
 export type Params = Record<string, string>;
 
-const q = (params: Params) => new URLSearchParams(params).toString();
+const _q = (params: Params) => new URLSearchParams(params).toString();
 const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
 /** Code samples for the current options. Placeholders stand in for the user's real keys. */
@@ -19,10 +19,7 @@ const res = await fetch(\`${api}/v1/take?\${params}\`, {
   headers: { 'X-Access-Key': process.env.SCREENSHOT_ACCESS_KEY },
 });
 if (!res.ok) throw new Error(JSON.stringify(await res.json()));
-await Bun.write('screenshot.${p.format ?? 'png'}', await res.arrayBuffer());`.replace(
-    "await Bun.write('",
-    "await (await import('node:fs/promises')).writeFile('",
-  );
+await (await import('node:fs/promises')).writeFile('screenshot.${p.format ?? 'png'}', Buffer.from(await res.arrayBuffer()));`;
 }
 
 export function pythonSnippet(api: string, p: Params): string {
@@ -43,5 +40,3 @@ ${entries}
 res.raise_for_status()
 open("screenshot.${p.format ?? 'png'}", "wb").write(res.content)`;
 }
-
-export { q as queryString };

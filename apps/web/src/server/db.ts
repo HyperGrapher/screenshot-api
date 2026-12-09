@@ -8,7 +8,7 @@ import postgres from 'postgres';
 import { env } from './env';
 
 // Both drivers share the PgDatabase surface; typing the union directly makes method calls un-callable.
-type Db = PgDatabase<PgQueryResultHKT, typeof schema>;
+export type Db = PgDatabase<PgQueryResultHKT, typeof schema>;
 
 function create(): Db {
   const url = env.databaseUrl;

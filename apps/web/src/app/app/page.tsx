@@ -1,6 +1,5 @@
 'use client';
 
-import { Badge } from '@repo/ui/components/badge';
 import { Button } from '@repo/ui/components/button';
 import {
   Card,
@@ -13,18 +12,9 @@ import { Skeleton } from '@repo/ui/components/skeleton';
 import { useQuery } from '@tanstack/react-query';
 import { fmtDate, fmtMs, fmtNum } from '@/lib/format';
 import { useTRPC } from '@/lib/trpc';
-
-function Stat({ label, value, hint }: { label: string; value: string; hint?: string }) {
-  return (
-    <Card>
-      <CardHeader>
-        <CardDescription>{label}</CardDescription>
-        <CardTitle className="text-2xl tabular-nums">{value}</CardTitle>
-      </CardHeader>
-      {hint && <CardContent className="text-muted-foreground text-xs">{hint}</CardContent>}
-    </Card>
-  );
-}
+import { RecentRequests } from './_components/recent-requests';
+import { RequestsChart } from './_components/requests-chart';
+import { Stat } from './_components/stat-card';
 
 export default function OverviewPage() {
   const trpc = useTRPC();
@@ -44,7 +34,7 @@ export default function OverviewPage() {
 
   const quota = data.plan?.quota ?? 0;
   const pct = quota > 0 ? Math.min(100, (data.usage.renders / quota) * 100) : 0;
-  const max = Math.max(1, ...data.perDay.map((d) => d.total));
+  const _max = Math.max(1, ...data.perDay.map((d) => d.total));
 
   return (
     <div className="grid gap-6">
@@ -94,83 +84,9 @@ export default function OverviewPage() {
         </CardContent>
       </Card>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Requests per day</CardTitle>
-          <CardDescription>
-            Last 14 days. Red: responses with status 400 or more (rate limits and invalid requests
-            included).
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          {data.stats.total === 0 ? (
-            <p className="text-muted-foreground text-sm">No requests yet. Try the playground.</p>
-          ) : (
-            <>
-              <table className="sr-only">
-                <caption>Requests per day</caption>
-                <thead>
-                  <tr>
-                    <th>Day</th>
-                    <th>Requests</th>
-                    <th>Errors</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.perDay.map((d) => (
-                    <tr key={d.day}>
-                      <td>{d.day}</td>
-                      <td>{d.total}</td>
-                      <td>{d.errors}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              <div className="flex h-40 items-end gap-1.5" aria-hidden="true">
-                {data.perDay.map((d) => (
-                  <div
-                    key={d.day}
-                    className="group flex h-full max-w-14 flex-1 flex-col justify-end"
-                    title={`${d.day}: ${d.total} requests, ${d.errors} errors`}
-                  >
-                    <div
-                      className="bg-destructive/80"
-                      style={{ height: `${(d.errors / max) * 100}%` }}
-                    />
-                    <div
-                      className="bg-primary"
-                      style={{ height: `${((d.total - d.errors) / max) * 100}%` }}
-                    />
-                  </div>
-                ))}
-              </div>
-            </>
-          )}
-        </CardContent>
-      </Card>
+      <RequestsChart perDay={data.perDay} total={data.stats.total} />
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Recent requests</CardTitle>
-        </CardHeader>
-        <CardContent className="grid gap-2">
-          {data.recent.length === 0 && (
-            <p className="text-muted-foreground text-sm">Nothing yet.</p>
-          )}
-          {data.recent.map((r) => (
-            <div key={r.id} className="flex items-center justify-between gap-3 text-sm">
-              <span className="truncate">{r.targetHost ?? r.source}</span>
-              <span className="flex shrink-0 items-center gap-2">
-                <Badge variant={r.status < 400 ? 'secondary' : 'destructive'}>{r.status}</Badge>
-                {r.cacheHit && <Badge variant="outline">cache</Badge>}
-                <span className="text-muted-foreground w-20 text-right tabular-nums">
-                  {fmtMs(r.durationMs)}
-                </span>
-              </span>
-            </div>
-          ))}
-        </CardContent>
-      </Card>
+      <RecentRequests recent={data.recent} />
     </div>
   );
 }

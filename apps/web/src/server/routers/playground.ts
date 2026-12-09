@@ -1,9 +1,9 @@
 import 'server-only';
-import { apiKeys, decrypt } from '@repo/db';
+import { decrypt } from '@repo/db';
 import { TRPCError } from '@trpc/server';
-import { and, desc, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { env } from '../env';
+import { pickKey } from '../keys';
 import { sign } from '../sign';
 import { protectedProcedure, router } from '../trpc';
 
@@ -13,28 +13,6 @@ const params = z
   .refine((p) => Object.keys(p).length <= 40, 'too many parameters');
 const MAX_BODY = 64 * 1024;
 const keyChoice = z.object({ keyId: z.string().uuid().optional() });
-
-async function pickKey(
-  db: Parameters<Parameters<typeof protectedProcedure.query>[0]>[0]['ctx']['db'],
-  userId: string,
-  keyId?: string,
-) {
-  const [row] = await db
-    .select()
-    .from(apiKeys)
-    .where(
-      and(
-        eq(apiKeys.userId, userId),
-        isNull(apiKeys.revokedAt),
-        keyId ? eq(apiKeys.id, keyId) : undefined,
-      ),
-    )
-    .orderBy(desc(apiKeys.createdAt))
-    .limit(1);
-  if (!row)
-    throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'Create an API key first.' });
-  return row;
-}
 
 export const playgroundRouter = router({
   /** Renders through the Go API with the user's own key; the browser never talks to the API. */
