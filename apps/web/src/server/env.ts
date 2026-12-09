@@ -6,6 +6,16 @@ function required(name: string): string {
   return v;
 }
 
+/** Per-user caps; the dashboard is a demo, so keep them small. */
+export const limits = {
+  get keys() {
+    return Number(process.env.MAX_KEYS_PER_USER) || 10;
+  },
+  get storageTargets() {
+    return Number(process.env.MAX_STORAGE_TARGETS_PER_USER) || 5;
+  },
+};
+
 /** Read lazily so `next build` does not need secrets. */
 export const env = {
   get databaseUrl() {

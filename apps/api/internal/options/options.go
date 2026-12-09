@@ -9,6 +9,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/url"
 	"regexp"
 	"sort"
@@ -154,7 +155,9 @@ func coerce(typ, v string) any {
 			return v == "true"
 		}
 	case "integer", "number":
-		if n, err := strconv.ParseFloat(v, 64); err == nil && strings.TrimSpace(v) != "" {
+		// NaN and Inf cannot be JSON encoded; leave them as strings so the schema rejects them (400).
+		if n, err := strconv.ParseFloat(v, 64); err == nil && strings.TrimSpace(v) != "" &&
+			!math.IsNaN(n) && !math.IsInf(n, 0) {
 			return n
 		}
 	}

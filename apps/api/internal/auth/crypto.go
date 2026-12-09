@@ -25,6 +25,9 @@ func Decrypt(payload, keyB64 string) (string, error) {
 	if err1 != nil || err2 != nil || err3 != nil {
 		return "", errors.New("malformed ciphertext")
 	}
+	if len(iv) != 12 || len(tag) != 16 {
+		return "", errors.New("malformed ciphertext")
+	}
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return "", err

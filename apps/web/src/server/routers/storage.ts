@@ -1,9 +1,9 @@
 import 'server-only';
 import { encryptCredentials, storageTargets } from '@repo/db';
 import { TRPCError } from '@trpc/server';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { env } from '../env';
+import { env, limits } from '../env';
 import { protectedProcedure, router } from '../trpc';
 
 const target = z.object({
@@ -32,6 +32,16 @@ export const storageRouter = router({
   create: protectedProcedure.input(target).mutation(async ({ ctx, input }) => {
     if (input.kind === 'r2' && !input.endpoint) {
       throw new TRPCError({ code: 'BAD_REQUEST', message: 'R2 needs an endpoint URL.' });
+    }
+    const [{ n } = { n: 0 }] = await ctx.db
+      .select({ n: sql<number>`count(*)::int` })
+      .from(storageTargets)
+      .where(eq(storageTargets.userId, ctx.userId));
+    if (n >= limits.storageTargets) {
+      throw new TRPCError({
+        code: 'PRECONDITION_FAILED',
+        message: `You can have up to ${limits.storageTargets} storage targets. Remove one first.`,
+      });
     }
     const [row] = await ctx.db
       .insert(storageTargets)

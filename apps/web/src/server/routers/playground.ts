@@ -43,8 +43,16 @@ export const playgroundRouter = router({
     .mutation(async ({ ctx, input }) => {
       const key = await pickKey(ctx.db, ctx.userId, input.keyId);
       const q = new URLSearchParams(input.params);
-      q.delete('access_key');
-      q.delete('signature');
+      // The playground renders synchronously; these would change what the UI can show.
+      for (const k of [
+        'access_key',
+        'signature',
+        'async',
+        'webhook_url',
+        'storage',
+        'storage_path',
+      ])
+        q.delete(k);
       // Always JSON: the browser gets a presigned URL instead of the bytes (Vercel caps a function
       // response at 4.5 MB, and renders are served through presigned URLs).
       q.set('response_type', 'json');
@@ -53,10 +61,8 @@ export const playgroundRouter = router({
         headers: { 'X-Access-Key': key.accessKey },
         signal: AbortSignal.timeout(90_000),
       }).catch((e: unknown) => {
-        throw new TRPCError({
-          code: 'BAD_GATEWAY',
-          message: `Could not reach the API: ${e instanceof Error ? e.message : e}`,
-        });
+        console.error('playground: API unreachable', e);
+        throw new TRPCError({ code: 'BAD_GATEWAY', message: 'The render API is unreachable.' });
       });
       const elapsedMs = Date.now() - started;
       const text = (await res.text()).slice(0, MAX_BODY);
