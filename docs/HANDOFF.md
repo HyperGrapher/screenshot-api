@@ -1,6 +1,6 @@
 # Handoff
 
-Last updated: 2026-12-07. Read this, then `CLAUDE.md` and the relevant `docs/PRD.md` section, before starting work.
+Last updated: 2026-12-09. Read this, then `CLAUDE.md` and the relevant `docs/PRD.md` section, before starting work.
 
 Full code review (2026-12-08): `docs/CODE_REVIEW.md` lists 74 tasks (1 Critical, 3 High) with fixes, tests and a batched implementation plan.
 
@@ -17,7 +17,7 @@ Phases 0–7 are done (see the per-phase sections below; later sections are newe
 | Session-start hook (Postgres, deps, local `DATABASE_URL`) | Merged | `.claude/settings.json`, `scripts/session-start.sh` |
 | Spike A: UI stack | Done: **shadcn/ui on Base UI + Tailwind v4** (StyleX dropped) | ADR 0002, `packages/ui`, `apps/web` |
 | Spike B: engines, Chromium half | Done | ADR 0003, `apps/worker/spike` |
-| Spike B: engines, Obscura half | Done: opt-in lite engine only | ADR 0003 |
+| Spike B: engines, Obscura half | Cancelled: Chromium only | ADR 0003 (superseded), ADR 0007 |
 
 Branch `claude/laughing-thompson-n117ee` holds the Spike A and B commits on top of `main`; see the PR opened from it.
 
@@ -28,15 +28,15 @@ Branch `claude/laughing-thompson-n117ee` holds the Spike A and B commits on top 
 - **ADR 0003 (accepted):** Chromium stays the default engine. Obscura v0.2.8 works over `connectOverCDP` with `route()` and Ghostery, uses about 3.5x less memory, but has weaker fidelity (no web fonts, layout drift), slower screenshots and weaker blocking. It stays opt-in.
 - MinIO uses Chainguard images (`cgr.dev/chainguard/minio`, `cgr.dev/chainguard/minio-client`), because `minio/minio` and `minio/mc` are gone from Docker Hub.
 - Go: `go.mod` names Go 1.27.4; `sqlc` and `air` are pinned with the `tool` directive (`go tool sqlc`, `go tool air`).
-- Workspace TS packages export source (`exports` → `src/*.ts`); there is no build step except `next build`. `apps/web` is CommonJS (no `"type": "module"`).
+- Workspace TS packages export source (`exports` → `src/*.ts`); there is no build step except `next build`. `apps/web` is ESM (`"type": "module"`).
 - Playwright never downloads browsers: the worker depends on `playwright-core` and launches `CHROME_PATH`.
 
 ## Open items
 
 1. **Bot walls** (ADR 0003 finding 2): Unsplash, Medium and CNN return block pages to headless Chrome from a datacenter IP, and the harness counts them as successes. Decide in Phase 2 how to detect these and whether they count toward usage.
 2. **Cookie walls** (finding 3): prebuilt ads+tracking lists leave the Guardian consent modal visible. Use Ghostery's full lists plus our own rules. Spiegel and Le Monde showed no wall from this IP, so the cookie-wall test set needs an EU egress or different sites.
-3. **`testdata/`** (`signing-vectors.json`, `ssrf-cases.json`) doesn't exist yet. It's referenced by CLAUDE.md rules and arrives in Phase 3.
-4. **Not yet built:** `infra/fly.api.toml`, `infra/fly.worker.toml`, the worker Dockerfile, and a worker service in compose.
+3. **`testdata/`** exists (signing, SSRF, option cases, job golden). Shared by Go, Node and Python tests.
+4. **Hosting:** Fly.io is dropped (hosting later, e.g. Oracle Cloud). `infra/Dockerfile.api` and `infra/Dockerfile.worker` exist but have not been built here; there is no worker service in compose.
 5. **PRD open questions** are still open: product name and package scope, demo login model, nightly reset details, Fly region.
 
 ## Phase 1 progress

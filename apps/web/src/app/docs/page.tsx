@@ -113,6 +113,31 @@ export default function DocsPage() {
       </section>
 
       <section className="grid gap-3">
+        <h2 className="text-xl font-semibold">Response types</h2>
+        <p className="text-sm">
+          <code>response_type=binary</code> (default) streams the file. <code>json</code> returns{' '}
+          <code>{'{url, expires_at, content_type, size, cache_hit}'}</code> with a presigned
+          download URL, and <code>redirect</code> answers <code>302</code> to that URL. With{' '}
+          <code>storage=&lt;target id&gt;</code> the render is also copied into your own S3 or R2
+          bucket (set <code>storage_path</code> to choose the object key); the response then
+          includes <code>stored</code> (bucket and key).
+        </p>
+      </section>
+
+      <section className="grid gap-3">
+        <h2 className="text-xl font-semibold">Job status and usage</h2>
+        <p className="text-sm">
+          <code>GET /v1/jobs/{'{id}'}</code> returns <code>{'{job_id, status, created_at}'}</code>{' '}
+          where status is <code>queued</code>, <code>running</code>, <code>succeeded</code> (with{' '}
+          <code>result.url</code>) or <code>failed</code> (with <code>error.code</code> and{' '}
+          <code>error.message</code>). <code>GET /v1/usage</code> returns{' '}
+          <code>{'{period, limits, usage}'}</code>: the billing period, your plan limits, and
+          renders, cache hits, failures and remaining quota. Both take the same{' '}
+          <code>X-Access-Key</code> header.
+        </p>
+      </section>
+
+      <section className="grid gap-3">
         <h2 className="text-xl font-semibold">Async jobs and webhooks</h2>
         <p className="text-sm">
           With <code>async=true</code> the API answers <code>202</code> and a job id; poll{' '}

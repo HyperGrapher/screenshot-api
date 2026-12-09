@@ -20,7 +20,7 @@ var ErrBusy = errors.New("worker busy")
 // what a crashing worker looks like. A job that keeps doing that is not retried for ever.
 var ErrConnectionLost = errors.New("worker connection lost")
 
-// HTTPRenderer posts jobs to the worker's `POST /render` with a bearer token (Flycast in production).
+// HTTPRenderer posts jobs to the worker's `POST /render` with a bearer token (private network in production).
 type HTTPRenderer struct {
 	BaseURL string
 	Token   string
