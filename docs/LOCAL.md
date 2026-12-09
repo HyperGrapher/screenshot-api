@@ -60,3 +60,9 @@ running and still get `invalid_access_key`, wait a minute or restart it.
 ## Later: hosting
 `infra/Dockerfile.api` and `infra/Dockerfile.worker` are kept for a container host (Oracle Cloud VM, etc.).
 They have not been built yet. Fly.io was dropped.
+
+## Neon branch policy (`neon.ts`)
+
+`neon.ts` at the repo root configures the Neon CLI (`@neon/config`, a dev dependency). Branches other than the
+default get a 7-day expiry when created with `neon checkout <name>`; the default branch keeps the project defaults.
+Nothing in the app imports it.
