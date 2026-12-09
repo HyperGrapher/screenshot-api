@@ -1,5 +1,3 @@
-import { PlaywrightBlocker } from '@ghostery/adblocker-playwright';
-import type { RenderJob } from '@repo/schema';
 import { Effect, Exit, Scope } from 'effect';
 import type { Browser } from 'playwright-core';
 import { launchBrowser, newContext } from '../browser';
@@ -9,6 +7,7 @@ import { startEgressProxy } from '../egress-proxy';
 import type { RenderEngine } from '../engine';
 import { RenderError } from '../errors';
 import { createFetcher } from '../pinned-fetch';
+import { createBlockers } from './blockers';
 
 /**
  * Chrome flags that close the gaps `route()` leaves (docs/adr/0008-egress-proxy.md): WebRTC may not
@@ -50,26 +49,7 @@ export function createChromiumEngine(opts: ChromiumOptions): RenderEngine {
   let stopped = false;
   let relaunchDelay = 0;
   let relaunchTimer: ReturnType<typeof setTimeout> | undefined;
-  // Ghostery lists load once and are shared. `ads` = ads+tracking; `full` adds annoyances
-  // (cookie notices, popups). A job that wants banners blocked uses `full`, which includes ads.
-  const blockers: Partial<Record<'ads' | 'full', Promise<PlaywrightBlocker | undefined>>> = {};
-  const loadBlocker = (kind: 'ads' | 'full') => {
-    blockers[kind] ??= (
-      kind === 'ads'
-        ? PlaywrightBlocker.fromPrebuiltAdsAndTracking(fetch)
-        : PlaywrightBlocker.fromPrebuiltFull(fetch)
-    ).catch((cause) => {
-      // Fail open on blocking only: the render is still correct, just noisier.
-      log(`ghostery ${kind} lists unavailable; continuing without`, { cause: String(cause) });
-      return undefined;
-    });
-    return blockers[kind];
-  };
-  const blockerFor = async (o: RenderJob['options']) => {
-    if (opts.blocking === false) return undefined;
-    if (o.block_cookie_banners) return loadBlocker('full');
-    return o.block_ads ? loadBlocker('ads') : undefined;
-  };
+  const blockers = createBlockers({ enabled: opts.blocking !== false, log });
 
   const launch = async (): Promise<Browser> => {
     if (stopped) throw new Error('engine stopped');
@@ -116,10 +96,7 @@ export function createChromiumEngine(opts: ChromiumOptions): RenderEngine {
   return {
     async start() {
       await launch();
-      if (opts.blocking !== false) {
-        await loadBlocker('ads');
-        void loadBlocker('full'); // warm in the background; the first banner-blocking job awaits it
-      }
+      await blockers.warm();
     },
     healthy: () => browser?.isConnected() ?? false,
     async stop() {
@@ -163,7 +140,7 @@ export function createChromiumEngine(opts: ChromiumOptions): RenderEngine {
               capture(context, job, {
                 guard,
                 fetcher,
-                blocker: await blockerFor(o),
+                blocker: await blockers.forJob(o),
                 log,
                 selectorWaitMs: opts.selectorWaitMs,
               }),

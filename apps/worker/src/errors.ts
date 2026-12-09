@@ -11,3 +11,6 @@ export class RenderError extends Error {
     super(message, options);
   }
 }
+
+/** Playwright's timeout errors are recognised by name. */
+export const isTimeout = (e: unknown): boolean => e instanceof Error && e.name === 'TimeoutError';

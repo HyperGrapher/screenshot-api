@@ -1,6 +1,6 @@
 import type { RenderOptions } from '@repo/schema';
 import type { Page } from 'playwright-core';
-import { RenderError } from '../errors';
+import { isTimeout, RenderError } from '../errors';
 import {
   CHAT_WIDGET_SELECTORS,
   COOKIE_BANNER_SELECTORS,
@@ -10,8 +10,6 @@ import {
 
 /** How long wait_for_selector / click_selector / selector may wait before giving up. */
 export const SELECTOR_WAIT_MS = 10_000;
-
-const isTimeout = (e: unknown) => e instanceof Error && e.name === 'TimeoutError';
 
 /** CSS to inject for clean capture and user styles. */
 export function injectedCss(o: RenderOptions): string {

@@ -1,11 +1,12 @@
 import { fromPlaywrightDetails, type PlaywrightBlocker } from '@ghostery/adblocker-playwright';
-import { LIMITS, type RenderJob, type RenderOptions } from '@repo/schema';
-import type { BrowserContext, Page, Request, Route } from 'playwright-core';
+import { LIMITS, type RenderJob } from '@repo/schema';
+import type { BrowserContext, Request, Route } from 'playwright-core';
 import type { RenderOutput } from '../engine';
-import { RenderError } from '../errors';
+import { isTimeout, RenderError } from '../errors';
 import type { NetworkGuard, Verdict } from '../guard';
-import { renderMarkdown } from '../markdown';
 import { blockedCause, type Fetcher } from '../pinned-fetch';
+import { toCookies } from './cookies';
+import { type CaptureState, load, MAX_REDIRECTS } from './navigate';
 import { elementShot, MIME, pageShot, pdf } from './output';
 import { loadLazyContent, preparePage } from './page-control';
 import { settle } from './settle';
@@ -21,101 +22,6 @@ export interface CaptureDeps {
   readonly selectorWaitMs?: number;
   /** Upper bound for the "wait until the page looks finished" step (default 8 s). */
   readonly settleMaxMs?: number;
-}
-
-const isTimeout = (e: unknown) => e instanceof Error && e.name === 'TimeoutError';
-
-function toCookies(o: RenderOptions) {
-  return (o.cookies ?? []).map((c) => {
-    if (!c.domain && !o.url) {
-      throw new RenderError(
-        'invalid_options',
-        'Cookies need a domain when rendering html or markdown.',
-      );
-    }
-    return {
-      name: c.name,
-      value: c.value,
-      // With neither domain nor path, scope the cookie to the page URL.
-      ...(c.domain ? { domain: c.domain, path: c.path ?? '/' } : { url: o.url as string }),
-      ...(c.secure !== undefined ? { secure: c.secure } : {}),
-      ...(c.http_only !== undefined ? { httpOnly: c.http_only } : {}),
-      ...(c.same_site ? { sameSite: c.same_site } : {}),
-      ...(c.expires ? { expires: c.expires } : {}),
-    };
-  });
-}
-
-interface CaptureState {
-  blocked?: string;
-  unresolved: boolean;
-  /** Set by the guard route when the main document answered with an allowed redirect. */
-  redirectTo?: string;
-  /** Host the customer asked for; follows same-site main-document redirects. Custom headers go here only. */
-  targetHost?: string;
-}
-
-/**
- * Chromium follows redirects without telling Playwright, so the guard route aborts a redirecting
- * main-document request and records the (already checked) target; navigation continues from there.
- */
-async function gotoFollowingRedirects(
-  page: Page,
-  startUrl: string,
-  timeout: number,
-  state: CaptureState,
-): Promise<void> {
-  let url = startUrl;
-  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    state.redirectTo = undefined;
-    try {
-      await page.goto(url, { waitUntil: 'load', timeout });
-      return;
-    } catch (cause) {
-      if (!state.redirectTo || state.blocked) throw cause;
-      url = state.redirectTo;
-    }
-  }
-  state.unresolved = true;
-  throw new Error('too many redirects');
-}
-
-/** Load the input (url, html or markdown). Returns once the page has fired `load`. */
-async function load(
-  page: Page,
-  o: RenderOptions,
-  timeout: number,
-  state: CaptureState,
-): Promise<void> {
-  try {
-    if (o.url) await gotoFollowingRedirects(page, o.url, timeout, state);
-    else
-      await page.setContent(o.html ?? renderMarkdown(o.markdown ?? ''), {
-        waitUntil: 'load',
-        timeout,
-      });
-  } catch (cause) {
-    if (state.blocked)
-      throw new RenderError('blocked_destination', 'The destination is not allowed.');
-    if (state.unresolved) {
-      throw new RenderError('navigation_failed', 'The hostname could not be resolved.');
-    }
-    if (isTimeout(cause)) {
-      throw new RenderError('render_timeout', 'The page did not finish loading in time.');
-    }
-    throw new RenderError('navigation_failed', navigationMessage(cause), { cause });
-  }
-  if (state.blocked)
-    throw new RenderError('blocked_destination', 'The destination is not allowed.');
-}
-
-/** Navigation errors are summarised; Chromium's raw text can name internal hosts. */
-function navigationMessage(cause: unknown): string {
-  const text = cause instanceof Error ? cause.message : '';
-  if (/ERR_NAME_NOT_RESOLVED/.test(text)) return 'The hostname could not be resolved.';
-  if (/ERR_CONNECTION_REFUSED/.test(text)) return 'The connection was refused.';
-  if (/ERR_CERT/.test(text)) return 'The site presented an invalid certificate.';
-  return 'The page could not be loaded.';
 }
 
 const HOP_BY_HOP = new Set([
@@ -148,7 +54,6 @@ const SETTLE_RESERVE_MS = 5_000;
 const LAZY_LOAD_MAX_MS = 6_000;
 
 /** PRD: every redirect hop is re-checked by the guard, and chains are capped. */
-const MAX_REDIRECTS = 10;
 
 export async function capture(
   context: BrowserContext,
