@@ -298,3 +298,17 @@ Not done yet: WEB-001, WEB-002, WEB-004, WEB-005, WEB-006, INF-001, INF-002, INF
 Done: WEB-001 (playground always requests `response_type=json` and shows the presigned URL, no base64), WEB-002 (`(created_at, id)` cursor, LIKE wildcards escaped), WEB-004 (toggles follow `OPTION_DEFAULTS` exported from `@repo/schema`), WEB-005 (error/loading/empty states via `QueryState`, mutation `onError` toasts, retry rule, redirect to `/login` on UNAUTHORIZED), WEB-006 (`authz.test.ts`; `keys.rename` and `storage.remove` now return NOT_FOUND for other users' rows), INF-001 to INF-004 and INF-006 (turbo env/inputs, CI runs Postgres tests, the crypto test and `go test -race`, generated-file drift checks, actions pinned by SHA with Dependabot), INF-005 (.dockerignore).
 
 Not done: the `window.prompt` rename dialog (WEB-005), pinning the worker base image by digest (needs registry access), and all Low items. CI changes have not run on GitHub yet; check the first PR run.
+
+### Review items: Low batch (2026-12-09)
+
+Done: API-013, 014, 016, 017, 018; PKG-007 to PKG-012; CTR-002, CTR-003; WRK-009, WRK-010 (WRK-011 was already fixed by WRK-001); WEB-007 to WEB-012; INF-007, 009 (kept: dev dependencies, `neon.ts` documented), 010 (`scripts/check-env.mjs` runs in CI), 011, 012, 013; DOC-001 (PRD got a status note instead of line edits); STR-001 to STR-003 in part.
+
+Not done:
+- INF-008: CI still runs golden tests on the runner's Google Chrome. Pinning chrome-headless-shell in CI means regenerating the fixtures once, and checking them by eye.
+- STR-001: `cmd/api/main.go` still holds the DB adapters and shutdown sequence (`internal/auth/pgloader.go`, `lifecycle.go`); `server.New` still exists.
+- STR-002: `capture/network.ts` (the guard closures inside `capture()`) and `chromium-process.ts` were not extracted.
+- STR-003: `NativeSelect`, `components/request-status.tsx` and the keys form on react-hook-form; `server/sign.ts` re-export.
+- Docs: the Node SDK still lists `@repo/schema` under `dependencies` (its public types use it); the worker base image is not pinned by digest.
+- Unverified here: migrations 0002/0003 on Neon, the Dockerfiles (no Docker), the CI workflow changes (first PR run will show).
+
+Behaviour changes worth knowing: `Resume` fails jobs of revoked keys with `invalid_access_key`; queue messages with no waiter are dropped; the API server has read/idle timeouts and staged shutdown; MCP HTTP binds 127.0.0.1; the playground always renders with `response_type=json`; a shut-down chromium engine no longer restarts (`stop()` is final), a crashed one relaunches by itself.
