@@ -29,7 +29,7 @@ type HTTPRenderer struct {
 
 // Render implements Renderer.
 func (r *HTTPRenderer) Render(ctx context.Context, job Job) (Result, error) {
-	body, err := json.Marshal(job)
+	body, err := encodeJob(job)
 	if err != nil {
 		return Result{}, err
 	}

@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -67,7 +68,7 @@ func NewQueue(ctx context.Context, cfg Config) (*Queue, error) {
 		NoLog:      true,
 		NoSigs:     true,
 		// Jobs carry inline html/markdown (up to 2 MiB each plus injected CSS/JS); the default is 1 MiB.
-		MaxPayload: 8 * 1024 * 1024,
+		MaxPayload: maxPayload,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("nats server: %w", err)
@@ -134,6 +135,21 @@ func (q *Queue) Close() {
 	q.srv.WaitForShutdown()
 }
 
+// maxPayload is the largest job message the embedded server accepts.
+const maxPayload = 8 * 1024 * 1024
+
+// encodeJob marshals without HTML escaping: `<` would otherwise become six bytes and push a valid
+// 2 Mi-character html field past maxPayload.
+func encodeJob(job Job) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(job); err != nil {
+		return nil, err
+	}
+	return bytes.TrimRight(buf.Bytes(), "\n"), nil
+}
+
 // Submit publishes job and waits for its result or ctx's end.
 func (q *Queue) Submit(ctx context.Context, job Job) (Result, error) {
 	ch := make(chan outcome, 1)
@@ -146,9 +162,12 @@ func (q *Queue) Submit(ctx context.Context, job Job) (Result, error) {
 		q.mu.Unlock()
 	}()
 
-	data, err := json.Marshal(job)
+	data, err := encodeJob(job)
 	if err != nil {
 		return Result{}, err
+	}
+	if len(data) > maxPayload-64*1024 { // headroom for NATS headers
+		return Result{}, &RenderError{Code: "invalid_options", Message: "The request is too large."}
 	}
 	// The trace context rides in the message headers so the dispatcher's spans join this trace.
 	msg := &nats.Msg{Subject: subject, Data: data, Header: nats.Header{}}
@@ -170,6 +189,16 @@ func (q *Queue) process(msg jetstream.Msg) {
 	var job Job
 	if err := json.Unmarshal(msg.Data(), &job); err != nil {
 		slog.Error("dropping malformed job", "err", err)
+		_ = msg.Term()
+		return
+	}
+	// Nobody is waiting for this job: the API restarted (async jobs come back through Resume) or the
+	// caller gave up. Rendering it would be wasted work, and could double-render a resumed job.
+	q.mu.Lock()
+	_, waited := q.waiters[job.ID]
+	q.mu.Unlock()
+	if !waited {
+		slog.Info("dropping job with no waiter", "job_id", job.ID)
 		_ = msg.Term()
 		return
 	}

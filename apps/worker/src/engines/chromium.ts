@@ -31,6 +31,8 @@ export interface ChromiumOptions {
   readonly sandbox?: boolean;
   readonly maxResponseBytes?: number;
   readonly maxJobBytes?: number;
+  /** Called with each launched browser (tests use it to kill the process). */
+  readonly onLaunch?: (b: Browser) => void;
   readonly log?: (msg: string, extra?: Record<string, unknown>) => void;
 }
 
@@ -45,6 +47,9 @@ export function createChromiumEngine(opts: ChromiumOptions): RenderEngine {
   let browserScope: Scope.Closeable | undefined;
   let browser: Browser | undefined;
   let launching: Promise<Browser> | undefined;
+  let stopped = false;
+  let relaunchDelay = 0;
+  let relaunchTimer: ReturnType<typeof setTimeout> | undefined;
   // Ghostery lists load once and are shared. `ads` = ads+tracking; `full` adds annoyances
   // (cookie notices, popups). A job that wants banners blocked uses `full`, which includes ads.
   const blockers: Partial<Record<'ads' | 'full', Promise<PlaywrightBlocker | undefined>>> = {};
@@ -67,6 +72,7 @@ export function createChromiumEngine(opts: ChromiumOptions): RenderEngine {
   };
 
   const launch = async (): Promise<Browser> => {
+    if (stopped) throw new Error('engine stopped');
     if (browser?.isConnected()) return browser;
     launching ??= (async () => {
       if (browserScope) await Effect.runPromise(Scope.close(browserScope, Exit.void));
@@ -74,13 +80,37 @@ export function createChromiumEngine(opts: ChromiumOptions): RenderEngine {
       const b = await Effect.runPromise(
         launchBrowser(opts.executablePath, BROWSER_ARGS, sandbox).pipe(Scope.provide(browserScope)),
       );
-      b.on('disconnected', () => log('chromium disconnected'));
+      if (stopped) {
+        // stop() ran while we were launching: do not keep this browser.
+        await Effect.runPromise(Scope.close(browserScope, Exit.void));
+        throw new Error('engine stopped');
+      }
+      b.on('disconnected', () => {
+        log('chromium disconnected');
+        if (browser === b) scheduleRelaunch();
+      });
       browser = b;
+      relaunchDelay = 0;
+      opts.onLaunch?.(b);
       return b;
     })().finally(() => {
       launching = undefined;
     });
     return launching;
+  };
+
+  /** Bring the browser back by itself (so /healthz recovers), backing off up to 30 s. */
+  const scheduleRelaunch = () => {
+    if (stopped || relaunchTimer) return;
+    relaunchDelay = Math.min(30_000, relaunchDelay === 0 ? 500 : relaunchDelay * 2);
+    relaunchTimer = setTimeout(() => {
+      relaunchTimer = undefined;
+      launch().catch((cause) => {
+        log('chromium relaunch failed', { cause: String(cause) });
+        scheduleRelaunch();
+      });
+    }, relaunchDelay);
+    relaunchTimer.unref?.();
   };
 
   return {
@@ -93,6 +123,10 @@ export function createChromiumEngine(opts: ChromiumOptions): RenderEngine {
     },
     healthy: () => browser?.isConnected() ?? false,
     async stop() {
+      stopped = true;
+      if (relaunchTimer) clearTimeout(relaunchTimer);
+      relaunchTimer = undefined;
+      await launching?.catch(() => {});
       if (browserScope) await Effect.runPromise(Scope.close(browserScope, Exit.void));
       browser = undefined;
     },
