@@ -87,10 +87,24 @@ const cases = [
     ],
   ],
 ];
+// Webhook header: `t=<unix>,v1=hex(HMAC-SHA256(secret, "<t>.<body>"))`.
+const webhookSecret = 'whsec_test_secret';
+const webhookCases = [
+  ['basic', 1_700_000_000, '{"job_id":"j1","status":"succeeded"}'],
+  ['unicode body', 1_700_000_123, '{"error":{"message":"ü ✓ 日本"}}'],
+  ['empty object', 1_893_456_000, '{}'],
+];
 const out = {
   description:
-    'HMAC-SHA256(secret_key, canonical_query), hex. Shared by the Go, Node and Python suites. Regenerate with testdata/gen-signing-vectors.mjs.',
+    'HMAC-SHA256(secret_key, canonical_query), hex; webhook_vectors cover the X-Signature header. Shared by the Go, Node and Python suites. Regenerate with testdata/gen-signing-vectors.mjs.',
   secret_key: secret,
+  webhook_secret: webhookSecret,
+  webhook_vectors: webhookCases.map(([name, t, body]) => ({
+    name,
+    t,
+    body,
+    header: `t=${t},v1=${createHmac('sha256', webhookSecret).update(`${t}.${body}`).digest('hex')}`,
+  })),
   vectors: cases.map(([name, params]) => {
     const c = canonical(params);
     return {

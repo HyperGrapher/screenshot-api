@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -294,6 +295,31 @@ func TestRetryCarriesFreshPresignedURL(t *testing.T) {
 		unix, _ := strconv.ParseInt(ts, 10, 64)
 		if sigs[i] != Sign("sk", time.Unix(unix, 0), []byte(b)) {
 			t.Fatalf("signature %d does not verify", i)
+		}
+	}
+}
+
+// The header format is pinned by vectors generated independently (testdata/gen-signing-vectors.mjs).
+func TestSignMatchesSharedVectors(t *testing.T) {
+	raw, err := os.ReadFile("../../../../testdata/signing-vectors.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f struct {
+		Secret  string `json:"webhook_secret"`
+		Vectors []struct {
+			Name   string `json:"name"`
+			T      int64  `json:"t"`
+			Body   string `json:"body"`
+			Header string `json:"header"`
+		} `json:"webhook_vectors"`
+	}
+	if err := json.Unmarshal(raw, &f); err != nil || len(f.Vectors) == 0 {
+		t.Fatalf("no webhook vectors: %v", err)
+	}
+	for _, v := range f.Vectors {
+		if got := Sign(f.Secret, time.Unix(v.T, 0), []byte(v.Body)); got != v.Header {
+			t.Errorf("%s: got %s want %s", v.Name, got, v.Header)
 		}
 	}
 }

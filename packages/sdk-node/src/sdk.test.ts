@@ -25,6 +25,17 @@ describe('signing vectors (shared with Go and Python)', () => {
   }
 });
 
+describe('webhook vectors (shared with Go and Python)', () => {
+  for (const v of vectors.webhook_vectors) {
+    it(v.name, () => {
+      expect(verifyWebhook(v.body, v.header, vectors.webhook_secret, { now: v.t })).toBe(true);
+      expect(verifyWebhook(`${v.body} `, v.header, vectors.webhook_secret, { now: v.t })).toBe(
+        false,
+      );
+    });
+  }
+});
+
 describe('verifyWebhook', () => {
   const body = '{"job_id":"j1","status":"succeeded"}';
   const header = (t: number, secret = 'whsec', b = body) =>
