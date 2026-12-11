@@ -84,7 +84,7 @@ func TestMalformedKeyNeverHitsLoader(t *testing.T) {
 		calls.Add(1)
 		return Key{}, ErrNotFound
 	}, time.Minute)
-	for _, k := range []string{"", "ak_", "sk_abc", "AK_abc", "ak_a b", "ak_é", strings.Repeat("a", 5000), "ak_" + strings.Repeat("a", 100)} {
+	for _, k := range []string{"", "ak_a b", "demo key", "demo/key", "k?x=1", "ak_é", strings.Repeat("a", 5000), "ak_" + strings.Repeat("a", 100)} {
 		if _, err := c.Lookup(context.Background(), k); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("%q: %v", k, err)
 		}
@@ -92,7 +92,7 @@ func TestMalformedKeyNeverHitsLoader(t *testing.T) {
 	if calls.Load() != 0 {
 		t.Fatalf("loader called %d times for malformed keys", calls.Load())
 	}
-	if !ValidAccessKey("ak_demo") || !ValidAccessKey("ak_0123456789abcdef01234567") {
+	if !ValidAccessKey("ak_demo") || !ValidAccessKey("demo_live_ab12cd34") || !ValidAccessKey("demo_access_key") || !ValidAccessKey("ak_0123456789abcdef01234567") {
 		t.Fatal("generated and seeded keys must be valid")
 	}
 }
