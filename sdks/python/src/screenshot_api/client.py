@@ -33,12 +33,19 @@ class ScreenshotError(Exception):
         self.retry_after = retry_after
 
 
+# take() and take_json() are synchronous, whatever the options say.
+_SYNC: dict[str, Any] = {"async": False}
+
+
 def _body(options: Options, **extra: Any) -> dict[str, Any]:
     if isinstance(options, RenderOptions):
         data = options.model_dump(mode="json", by_alias=True, exclude_unset=True, exclude_none=True)
     else:
         data = {k: v for k, v in dict(options).items() if v is not None}
-    return {**data, **extra}
+    out = {**data, **extra}
+    if extra.get("async") is False:
+        out.pop("webhook_url", None)  # only meaningful for queued renders
+    return out
 
 
 def _raise_for_error(res: httpx.Response) -> None:
@@ -129,10 +136,10 @@ class Client(_Base):
         return res
 
     def take(self, options: Options) -> bytes:
-        return self._post(_body(options, response_type="binary")).content
+        return self._post(_body(options, response_type="binary", **_SYNC)).content
 
     def take_json(self, options: Options) -> dict[str, Any]:
-        return self._post(_body(options, response_type="json")).json()
+        return self._post(_body(options, response_type="json", **_SYNC)).json()
 
     def take_async(self, options: Options, *, webhook_url: str | None = None) -> dict[str, Any]:
         extra: dict[str, Any] = {"async": True}
@@ -175,10 +182,10 @@ class AsyncClient(_Base):
         return res
 
     async def take(self, options: Options) -> bytes:
-        return (await self._post(_body(options, response_type="binary"))).content
+        return (await self._post(_body(options, response_type="binary", **_SYNC))).content
 
     async def take_json(self, options: Options) -> dict[str, Any]:
-        return (await self._post(_body(options, response_type="json"))).json()
+        return (await self._post(_body(options, response_type="json", **_SYNC))).json()
 
     async def take_async(
         self, options: Options, *, webhook_url: str | None = None

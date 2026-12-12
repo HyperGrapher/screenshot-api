@@ -19,6 +19,13 @@ def test_shared_vectors(v: dict) -> None:
     assert sign_query(VECTORS["secret_key"], params) == v["signature"]
 
 
+@pytest.mark.parametrize("v", VECTORS["webhook_vectors"], ids=lambda v: v["name"])
+def test_shared_webhook_vectors(v: dict) -> None:
+    secret = VECTORS["webhook_secret"]
+    assert verify_webhook(v["body"], v["header"], secret, now=v["t"])
+    assert not verify_webhook(v["body"] + " ", v["header"], secret, now=v["t"])
+
+
 def _header(t: int, body: str, secret: str = "whsec") -> str:
     mac = hmac.new(secret.encode(), f"{t}.{body}".encode(), hashlib.sha256).hexdigest()
     return f"t={t},v1={mac}"

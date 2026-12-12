@@ -38,6 +38,8 @@ const FRAME_GAP_MS = 150;
 const SAMPLE_SCALE = 0.2;
 const NETWORK_IDLE_MS = 2_000;
 const FONTS_MS = 1_500;
+/** Consecutive probe failures after which settling stops. */
+const MAX_PROBE_FAILURES = 10;
 /** A cover that never leaves (cookie wall, modal) is not a preloader: stop waiting for it. */
 const OVERLAY_MAX_MS = 6_000;
 const SHELL_MAX_MS = 4_000;
@@ -118,7 +120,7 @@ export async function settle(
     .catch(swallow);
   await page
     .evaluate(
-      `Promise.race([document.fonts ? document.fonts.ready : 0, new Promise(r => setTimeout(r, ${FONTS_MS}))])`,
+      `Promise.race([document.fonts ? document.fonts.ready : 0, new Promise(r => setTimeout(r, ${Math.max(0, Math.min(FONTS_MS, left()))}))])`,
     )
     .catch(swallow);
 
@@ -139,14 +141,19 @@ export async function settle(
   let still = 0;
   let last: Probe = { overlay: false, shell: false };
   let reason: SettleReason = 'budget';
+  let failures = 0;
   try {
     while (left() > 0) {
+      if (page.isClosed()) break;
       let probe: Probe;
       try {
         probe = (await page.evaluate(PROBE)) as Probe;
+        failures = 0;
       } catch {
-        // A navigation in flight destroyed the context; look again on the next round.
-        await sleep(FRAME_GAP_MS);
+        // A navigation in flight destroyed the context; look again on the next round, but give up
+        // when the page keeps failing (it is gone, or stuck in a crash).
+        if (++failures >= MAX_PROBE_FAILURES) break;
+        await sleep(Math.min(FRAME_GAP_MS, Math.max(0, left())));
         continue;
       }
       const elapsed = Date.now() - started;

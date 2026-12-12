@@ -308,3 +308,13 @@ func TestSharedOptionCases(t *testing.T) {
 		})
 	}
 }
+
+func TestNonFiniteNumbersAreInvalid(t *testing.T) {
+	for _, v := range []string{"NaN", "Inf", "-Infinity", "+Inf"} {
+		_, err := FromQuery(url.Values{"url": {"https://example.com"}, "delay": {v}})
+		var ve *ValidationError
+		if !errors.As(err, &ve) {
+			t.Fatalf("delay=%s: want ValidationError, got %v", v, err)
+		}
+	}
+}

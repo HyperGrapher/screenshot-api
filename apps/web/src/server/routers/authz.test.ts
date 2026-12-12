@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { appRouter } from './_app';
 
 // Every router must scope rows by the signed-in user. Needs a local Postgres with migrations applied.
+process.env.ENCRYPTION_KEY ??= 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=';
 const url = process.env.TEST_DATABASE_URL ?? process.env.DATABASE_URL;
 const hasDb = !!url && /@(localhost|127\.0\.0\.1)[:/]/.test(url);
 
@@ -115,5 +116,24 @@ describe.skipIf(!hasDb)('tenant isolation', () => {
       () => anon.playground.signUrl({ params: {}, ttlSeconds: 60 }),
     ];
     for (const call of calls) await expect(call()).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+  });
+
+  it('create fails after the limit', async () => {
+    const C = `authz-c-${stamp}`;
+    await db.insert(user).values({ id: C, name: C, email: `${C}@test.local` });
+    try {
+      const c = as(C);
+      const max = Number(process.env.MAX_KEYS_PER_USER) || 10;
+      for (let i = 0; i < max; i++) await c.keys.create({ name: `k${i}` });
+      await expect(c.keys.create({ name: 'one too many' })).rejects.toMatchObject({
+        code: 'PRECONDITION_FAILED',
+      });
+      // Revoking frees a slot.
+      const [first] = await c.keys.list();
+      await c.keys.revoke({ id: first?.id as string });
+      await expect(c.keys.create({ name: 'again' })).resolves.toBeDefined();
+    } finally {
+      await db.delete(user).where(eq(user.id, C));
+    }
   });
 });

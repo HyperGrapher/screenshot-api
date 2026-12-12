@@ -2,6 +2,14 @@
 
 Dec 7, 2026 · @Burak
 
+> **Status note (2026-12-09).** This is the original spec; the code has moved on. Where they differ, trust `docs/HANDOFF.md` and the ADRs.
+> - Hosting: Fly.io (and Flycast, `*.fly.dev`, `infra/fly.*.toml`) was dropped; the stack runs locally against Neon + R2, hosting later (e.g. Oracle Cloud). Read the deployment sections as historical.
+> - Engines: Chromium only; Obscura was dropped (ADR 0007).
+> - Contract: `packages/schema` emits JSON Schema (no OpenAPI document). The shared fixtures are `testdata/signing-vectors.json`, `ssrf-cases.json`, `option-cases.json` and `render-job.json`.
+> - Job pipeline: jobs go through embedded NATS JetStream, but the `jobs` table is what survives restarts; there is no `RENDER_EVENTS` stream or `inflight` KV, and usage is batched in the API, not sent over NATS (ADR 0006, API-018).
+> - A render requested with `storage` is also cached in our bucket. `api_keys.last_used_at` is not written yet. The worker logs JSON lines, not pino.
+> - `docker compose` starts Postgres and MinIO only; the worker image is built separately (`infra/Dockerfile.worker`).
+
 ## Overview
 
 A production-grade website screenshot API, modeled on ScreenshotOne, built as a portfolio demo for job applications. Developers send a URL, HTML or Markdown and get back a clean image or PDF, with ads, cookie banners and chat widgets removed.

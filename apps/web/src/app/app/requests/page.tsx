@@ -11,8 +11,8 @@ import {
   TableHeader,
   TableRow,
 } from '@repo/ui/components/table';
-import { useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
 import { fmtBytes, fmtDate, fmtMs } from '@/lib/format';
 import { useTRPC } from '@/lib/trpc';
 
@@ -23,6 +23,12 @@ export default function RequestsPage() {
   const [status, setStatus] = useState<'all' | 'ok' | 'error'>('all');
   const [cache, setCache] = useState<'all' | 'hit' | 'miss'>('all');
   const [host, setHost] = useState('');
+  // The query runs 300 ms after typing stops, not on every keystroke.
+  const [hostQuery, setHostQuery] = useState('');
+  useEffect(() => {
+    const t = setTimeout(() => setHostQuery(host), 300);
+    return () => clearTimeout(t);
+  }, [host]);
   // Keyset pagination: the stack of cursors of pages already visited.
   const [cursors, setCursors] = useState<string[]>([]);
   const cursor = cursors.at(-1);
@@ -31,9 +37,10 @@ export default function RequestsPage() {
     ...trpc.requests.list.queryOptions({
       status,
       cache,
-      host: host || undefined,
+      host: hostQuery || undefined,
       cursor,
     }),
+    placeholderData: keepPreviousData,
     refetchInterval: cursor ? false : 10_000,
   });
   const { data, isFetching } = query;

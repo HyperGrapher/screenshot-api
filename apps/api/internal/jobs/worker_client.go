@@ -20,7 +20,7 @@ var ErrBusy = errors.New("worker busy")
 // what a crashing worker looks like. A job that keeps doing that is not retried for ever.
 var ErrConnectionLost = errors.New("worker connection lost")
 
-// HTTPRenderer posts jobs to the worker's `POST /render` with a bearer token (Flycast in production).
+// HTTPRenderer posts jobs to the worker's `POST /render` with a bearer token (private network in production).
 type HTTPRenderer struct {
 	BaseURL string
 	Token   string
@@ -29,7 +29,7 @@ type HTTPRenderer struct {
 
 // Render implements Renderer.
 func (r *HTTPRenderer) Render(ctx context.Context, job Job) (Result, error) {
-	body, err := json.Marshal(job)
+	body, err := encodeJob(job)
 	if err != nil {
 		return Result{}, err
 	}

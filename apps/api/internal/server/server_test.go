@@ -1176,3 +1176,50 @@ func TestResumeFailsStaleJobs(t *testing.T) {
 		t.Fatalf("stale job: %v (renders=%d)", b, fj.calls.Load())
 	}
 }
+
+func resumeSetup(t *testing.T, byID func(context.Context, string) (auth.Key, error)) (*API, *memJobs, *fakeJobs) {
+	t.Helper()
+	store := newMem()
+	fj := &fakeJobs{store: store}
+	mj := newMemJobs()
+	api := NewAPI(Deps{
+		Keys:  fakeKeys{"ak_demo": {ID: "k1", UserID: "u1", Secret: "sk_demo"}},
+		Store: store, Jobs: fj, CacheTTL: time.Hour, PresignTTL: time.Minute,
+		Limits: limits.New(nil), Async: mj, Webhooks: &fakeNotifier{}, KeyByID: byID,
+	})
+	t.Cleanup(api.Wait)
+	mj.mu.Lock()
+	mj.jobs["j1"] = &async.Job{ID: "j1", UserID: "u1", APIKeyID: "k1", Status: async.Queued, CreatedAt: time.Now(), Options: map[string]any{"url": "https://example.com", "timeout": 30.0, "format": "png", "cache": true}}
+	mj.mu.Unlock()
+	return api, mj, fj
+}
+
+func TestResumeRetriesATransientKeyLookupError(t *testing.T) {
+	old := resumeRetryDelay
+	resumeRetryDelay = 5 * time.Millisecond
+	t.Cleanup(func() { resumeRetryDelay = old })
+	var calls atomic.Int32
+	api, _, _ := resumeSetup(t, func(context.Context, string) (auth.Key, error) {
+		if calls.Add(1) == 1 {
+			return auth.Key{}, errors.New("database unavailable")
+		}
+		return auth.Key{ID: "k1", UserID: "u1", Secret: "sk_demo"}, nil
+	})
+	api.Resume(context.Background())
+	waitFor(t, "the job to finish", func() bool {
+		return jobBody(t, get(api, "/v1/jobs/j1", "X-Access-Key", "ak_demo"))["status"] == "succeeded"
+	})
+}
+
+func TestResumeFailsJobsOfRevokedKeys(t *testing.T) {
+	api, _, fj := resumeSetup(t, func(context.Context, string) (auth.Key, error) {
+		return auth.Key{}, auth.ErrNotFound
+	})
+	api.Resume(context.Background())
+	api.Wait()
+	b := jobBody(t, get(api, "/v1/jobs/j1", "X-Access-Key", "ak_demo"))
+	e, _ := b["error"].(map[string]any)
+	if b["status"] != "failed" || e["code"] != "invalid_access_key" || fj.calls.Load() != 0 {
+		t.Fatalf("job of a revoked key: %v (renders=%d)", b, fj.calls.Load())
+	}
+}

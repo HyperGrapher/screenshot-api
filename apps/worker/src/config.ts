@@ -17,7 +17,7 @@ export interface WorkerConfig {
   readonly chromePath: string;
   readonly concurrency: number;
   readonly port: number;
-  /** Shared bearer token the Go API sends (Flycast in production). */
+  /** Shared bearer token the Go API sends (private network in production). */
   readonly workerToken: string;
   /** Longest a shutdown waits for running renders (must exceed the 60 s job maximum). */
   readonly drainMs: number;

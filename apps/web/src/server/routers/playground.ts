@@ -1,9 +1,9 @@
 import 'server-only';
-import { apiKeys, decrypt } from '@repo/db';
+import { decrypt } from '@repo/db';
 import { TRPCError } from '@trpc/server';
-import { and, desc, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { env } from '../env';
+import { pickKey } from '../keys';
 import { sign } from '../sign';
 import { protectedProcedure, router } from '../trpc';
 
@@ -14,28 +14,6 @@ const params = z
 const MAX_BODY = 64 * 1024;
 const keyChoice = z.object({ keyId: z.string().uuid().optional() });
 
-async function pickKey(
-  db: Parameters<Parameters<typeof protectedProcedure.query>[0]>[0]['ctx']['db'],
-  userId: string,
-  keyId?: string,
-) {
-  const [row] = await db
-    .select()
-    .from(apiKeys)
-    .where(
-      and(
-        eq(apiKeys.userId, userId),
-        isNull(apiKeys.revokedAt),
-        keyId ? eq(apiKeys.id, keyId) : undefined,
-      ),
-    )
-    .orderBy(desc(apiKeys.createdAt))
-    .limit(1);
-  if (!row)
-    throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'Create an API key first.' });
-  return row;
-}
-
 export const playgroundRouter = router({
   /** Renders through the Go API with the user's own key; the browser never talks to the API. */
   render: protectedProcedure
@@ -43,8 +21,16 @@ export const playgroundRouter = router({
     .mutation(async ({ ctx, input }) => {
       const key = await pickKey(ctx.db, ctx.userId, input.keyId);
       const q = new URLSearchParams(input.params);
-      q.delete('access_key');
-      q.delete('signature');
+      // The playground renders synchronously; these would change what the UI can show.
+      for (const k of [
+        'access_key',
+        'signature',
+        'async',
+        'webhook_url',
+        'storage',
+        'storage_path',
+      ])
+        q.delete(k);
       // Always JSON: the browser gets a presigned URL instead of the bytes (Vercel caps a function
       // response at 4.5 MB, and renders are served through presigned URLs).
       q.set('response_type', 'json');
@@ -53,10 +39,8 @@ export const playgroundRouter = router({
         headers: { 'X-Access-Key': key.accessKey },
         signal: AbortSignal.timeout(90_000),
       }).catch((e: unknown) => {
-        throw new TRPCError({
-          code: 'BAD_GATEWAY',
-          message: `Could not reach the API: ${e instanceof Error ? e.message : e}`,
-        });
+        console.error('playground: API unreachable', e);
+        throw new TRPCError({ code: 'BAD_GATEWAY', message: 'The render API is unreachable.' });
       });
       const elapsedMs = Date.now() - started;
       const text = (await res.text()).slice(0, MAX_BODY);

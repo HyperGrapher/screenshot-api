@@ -9,7 +9,7 @@ Current status, open items and environment notes: `docs/HANDOFF.md`. Read it fir
 - `apps/web`: Next.js (App Router) on Vercel. Dashboard, playground, landing, docs. shadcn/ui on Base UI (Tailwind v4), tRPC + React Query, Drizzle (Neon `neon-http`), better-auth (sign-up disabled), Zustand, react-hook-form + Zod.
 - `apps/api`: Go. Public REST API `/v1/*`, HMAC-signed URLs, validation against JSON Schema from `packages/schema`, rate limits, cache lookup, `singleflight`, embedded NATS JetStream. pgx + sqlc.
 - `apps/worker`: Node + TypeScript. Playwright, `@ghostery/adblocker-playwright`, Effect-TS. Engine: `chromium` (chrome-headless-shell) only, ADR 0007. SSRF guard on every request. Uploads to R2.
-- `packages/schema`: Zod render options and error codes. Exports JSON Schema and OpenAPI. This is the single contract.
+- `packages/schema`: Zod render options and error codes. Exports JSON Schema (no OpenAPI document is generated). This is the single contract.
 - `packages/db`: Drizzle schema, migrations, seed. Drizzle owns all migrations; Go reads tables through sqlc.
 - `packages/ui`: shadcn/ui components (Base UI flavour), Tailwind v4 theme in `src/styles/globals.css`.
 - `packages/sdk-node`, `packages/mcp`, `sdks/python`: thin clients.

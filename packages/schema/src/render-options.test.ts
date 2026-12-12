@@ -4,7 +4,6 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
   CROSS_FIELD_RULES,
-  coerceQuery,
   LIMITS,
   OPTION_DEFAULTS,
   RenderJob,
@@ -141,11 +140,34 @@ describe('storage options', () => {
   });
 });
 
+describe('input bounds', () => {
+  const ok = (o: Record<string, unknown>) => RenderOptions.safeParse(o).success;
+  it('html and markdown stop at maxInputChars', () => {
+    expect(ok({ html: 'a'.repeat(LIMITS.maxInputChars) })).toBe(true);
+    expect(ok({ html: 'a'.repeat(LIMITS.maxInputChars + 1) })).toBe(false);
+    expect(ok({ markdown: 'a'.repeat(LIMITS.maxInputChars + 1) })).toBe(false);
+  });
+  it('cache_ttl, user_agent, headers and storage_path have upper bounds', () => {
+    const url = 'https://example.com';
+    expect(ok({ url, cache_ttl: LIMITS.maxCacheTtlSeconds })).toBe(true);
+    expect(ok({ url, cache_ttl: LIMITS.maxCacheTtlSeconds + 1 })).toBe(false);
+    expect(ok({ url, user_agent: 'a'.repeat(512) })).toBe(true);
+    expect(ok({ url, user_agent: 'a'.repeat(513) })).toBe(false);
+    const headers = (n: number) =>
+      Object.fromEntries(Array.from({ length: n }, (_, i) => [`X-H${i}`, 'v']));
+    expect(ok({ url, headers: headers(50) })).toBe(true);
+    expect(ok({ url, headers: headers(51) })).toBe(false);
+    const storage = '123e4567-e89b-42d3-a456-426614174000';
+    expect(ok({ url, storage, storage_path: 'a'.repeat(512) })).toBe(true);
+    expect(ok({ url, storage, storage_path: 'a'.repeat(513) })).toBe(false);
+  });
+});
+
 describe('page-control options', () => {
   it('bounds injected CSS/JS at 100 KB', () => {
-    expect(parse({ styles: 'a'.repeat(LIMITS.maxInjectBytes) }).success).toBe(true);
-    expect(parse({ styles: 'a'.repeat(LIMITS.maxInjectBytes + 1) }).success).toBe(false);
-    expect(parse({ scripts: 'a'.repeat(LIMITS.maxInjectBytes + 1) }).success).toBe(false);
+    expect(parse({ styles: 'a'.repeat(LIMITS.maxInjectChars) }).success).toBe(true);
+    expect(parse({ styles: 'a'.repeat(LIMITS.maxInjectChars + 1) }).success).toBe(false);
+    expect(parse({ scripts: 'a'.repeat(LIMITS.maxInjectChars + 1) }).success).toBe(false);
   });
 
   it('validates selectors, headers and cookies', () => {
@@ -174,43 +196,6 @@ describe('generated JSON Schema', () => {
       true,
     );
     expect(json.additionalProperties).toBe(false);
-  });
-});
-
-describe('coerceQuery', () => {
-  it('types numbers and booleans, drops auth params', () => {
-    const q = coerceQuery({
-      url: 'https://example.com',
-      full_page: 'true',
-      block_ads: 'false',
-      viewport_width: '800',
-      access_key: 'k',
-      signature: 's',
-      expires: '1',
-    });
-    expect(q).toEqual({
-      url: 'https://example.com',
-      full_page: true,
-      block_ads: false,
-      viewport_width: 800,
-    });
-    expect(RenderOptions.safeParse(q).success).toBe(true);
-  });
-
-  it('collects repeated keys for array options and flags duplicate scalars', () => {
-    const q = coerceQuery({
-      url: 'https://example.com',
-      hide_selectors: ['.a', '#b, .c'],
-      format: ['png', 'jpeg'],
-    });
-    expect(q.hide_selectors).toEqual(['.a', '#b, .c']);
-    expect(RenderOptions.safeParse(q).success).toBe(false); // duplicate format
-    expect(coerceQuery({ hide_selectors: '.a' }).hide_selectors).toEqual(['.a']);
-  });
-
-  it('leaves bad values as strings so validation fails', () => {
-    const q = coerceQuery({ url: 'https://example.com', full_page: 'yes', delay: 'abc' });
-    expect(RenderOptions.safeParse(q).success).toBe(false);
   });
 });
 

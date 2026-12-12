@@ -19,7 +19,23 @@ def test_take_sends_key_and_forces_binary() -> None:
         assert c.take({"url": "https://example.com"}) == b"\x01\x02"
     req = route.calls.last.request
     assert req.headers["x-access-key"] == "ak"
-    assert json.loads(req.content) == {"url": "https://example.com", "response_type": "binary"}
+    assert json.loads(req.content) == {
+        "url": "https://example.com",
+        "async": False,
+        "response_type": "binary",
+    }
+
+
+@respx.mock
+def test_take_json_ignores_async_and_webhook() -> None:
+    route = respx.post(f"{BASE}/v1/take").mock(
+        return_value=httpx.Response(200, json={"url": "https://r2/x"})
+    )
+    with Client("ak", base_url=BASE) as c:
+        c.take_json({"url": "https://example.com", "async": True, "webhook_url": "https://h.test"})
+    body = json.loads(route.calls.last.request.content)
+    assert body["async"] is False
+    assert "webhook_url" not in body
 
 
 @respx.mock
@@ -31,6 +47,7 @@ def test_typed_options_only_send_what_was_set() -> None:
     assert json.loads(route.calls.last.request.content) == {
         "url": "https://example.com",
         "full_page": True,
+        "async": False,
         "response_type": "json",
     }
 

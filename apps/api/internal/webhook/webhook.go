@@ -160,7 +160,7 @@ func (s *Sender) payload(ctx context.Context, job async.Job) ([]byte, error) {
 	}
 	if job.Status == async.Failed {
 		body["event"] = "job.failed"
-		body["error"] = map[string]any{"code": job.ErrorCode}
+		body["error"] = map[string]any{"code": job.ErrorCode, "message": async.FailureMessage(job.ErrorCode)}
 	} else if job.ResultKey != "" && s.Presign != nil {
 		url, exp, err := s.Presign(ctx, job.ResultKey)
 		if err != nil {

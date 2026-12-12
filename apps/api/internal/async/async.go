@@ -157,3 +157,23 @@ func (s PGStore) FailStale(ctx context.Context) ([]Job, error) {
 	}
 	return out, nil
 }
+
+var failureMessages = map[string]string{
+	"navigation_failed":        "The page could not be loaded.",
+	"selector_not_found":       "The selector did not match any element.",
+	"blocked_destination":      "The destination is not allowed.",
+	"render_timeout":           "The render did not finish in time.",
+	"storage_upload_failed":    "The render could not be copied to your storage target.",
+	"render_capacity_exceeded": "No render capacity was available in time.",
+	"quota_exceeded":           "The monthly render quota was used up before the job started.",
+	"invalid_access_key":       "The access key that created the job is no longer valid.",
+}
+
+// FailureMessage is the human-readable text for a failed job's error code. The job endpoint and the
+// webhook payload both use it, so they say the same thing.
+func FailureMessage(code string) string {
+	if m := failureMessages[code]; m != "" {
+		return m
+	}
+	return "The render failed."
+}

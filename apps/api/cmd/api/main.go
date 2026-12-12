@@ -110,7 +110,7 @@ func run(logger *slog.Logger) error {
 			return auth.Key{}, auth.ErrNotFound
 		}
 		row, err := queries.GetAPIKeyByID(ctx, u)
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && row.RevokedAt.Valid) {
 			return auth.Key{}, auth.ErrNotFound
 		}
 		if err != nil {
@@ -193,7 +193,13 @@ func run(logger *slog.Logger) error {
 	api.Resume(ctx) // restart jobs that were queued or running when the API last stopped
 	hooks.Resume(ctx)
 
-	srv := &http.Server{Addr: ":" + cfg.Port, Handler: api, ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Addr: ":" + cfg.Port, Handler: api,
+		ReadHeaderTimeout: 10 * time.Second,
+		// A client may not trickle a large body or hold an idle keep-alive connection for ever.
+		// There is no WriteTimeout: a render can legitimately take close to a minute.
+		ReadTimeout: 30 * time.Second,
+		IdleTimeout: 120 * time.Second,
+	}
 	go func() {
 		logger.Info("api listening", "addr", srv.Addr)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -203,25 +209,31 @@ func run(logger *slog.Logger) error {
 	}()
 
 	<-ctx.Done()
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	err = srv.Shutdown(shutdownCtx)
+	// Each stage gets its own budget: a slow HTTP drain must not eat the time the others need.
+	stage := func(name string, d time.Duration, fn func()) {
+		done := make(chan struct{})
+		go func() { fn(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(d):
+			logger.Warn("shutdown stage timed out", "stage", name, "after", d.String())
+		}
+	}
+	var shutdownErr error
+	stage("http", 15*time.Second, func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 14*time.Second)
+		defer cancel()
+		// Renders that outlive the budget are cut off; that is a normal SIGTERM, not a failure.
+		if e := srv.Shutdown(sctx); e != nil && !errors.Is(e, context.DeadlineExceeded) {
+			shutdownErr = e
+		}
+	})
 	// Give running async jobs a moment to store their outcome; anything left is resumed on next start.
-	waited := make(chan struct{})
-	go func() { api.Wait(); close(waited) }()
-	select {
-	case <-waited:
-	case <-shutdownCtx.Done():
-	}
+	stage("async jobs", 10*time.Second, api.Wait)
 	// Webhook retry sleeps already ended with ctx; bound the wait for attempts still on the wire.
-	drained := make(chan struct{})
-	go func() { hooks.Drain(); close(drained) }()
-	select {
-	case <-drained:
-	case <-shutdownCtx.Done():
-	}
+	stage("webhooks", 5*time.Second, hooks.Drain)
 	stopBatchers() // now that nothing else records, flush usage and request rows one last time
 	<-flushed
 	<-reqsDone
-	return err
+	return shutdownErr
 }

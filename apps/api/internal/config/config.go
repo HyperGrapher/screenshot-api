@@ -21,7 +21,6 @@ type Config struct {
 	R2AccessKeyID string
 	R2Secret      string
 	R2Bucket      string
-	R2UseSSL      bool
 	R2Region      string
 	// CacheTTL is the default freshness window for cached renders.
 	CacheTTL time.Duration
@@ -59,9 +58,6 @@ func FromEnv() (Config, error) {
 		UsageReloadInterval: seconds("USAGE_RELOAD_SECONDS", 60),
 	}
 	var err error
-	if c.R2UseSSL, err = strconv.ParseBool(get("R2_USE_SSL", "false")); err != nil {
-		return c, errors.New("R2_USE_SSL must be a boolean")
-	}
 	if c.OutboundAllowPrivate, err = strconv.ParseBool(get("OUTBOUND_ALLOW_PRIVATE", "false")); err != nil {
 		return c, errors.New("OUTBOUND_ALLOW_PRIVATE must be a boolean")
 	}

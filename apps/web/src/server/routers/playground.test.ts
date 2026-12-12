@@ -56,4 +56,33 @@ describe('playground.render', () => {
       code: 'UNAUTHORIZED',
     });
   });
+
+  it('strips async, webhook_url and storage from the query', async () => {
+    const fetchMock = vi.fn(async () => new Response('{}', { status: 400 }));
+    vi.stubGlobal('fetch', fetchMock);
+    await caller('u1').render({
+      params: {
+        url: 'https://example.com',
+        async: 'true',
+        webhook_url: 'https://x.example',
+        storage: 'abc',
+      },
+    });
+    const q = new URL((fetchMock.mock.calls[0] as unknown as [string])[0]).searchParams;
+    for (const k of ['async', 'webhook_url', 'storage']) expect(q.has(k)).toBe(false);
+  });
+
+  it('hides the API URL when it is unreachable', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new Error('connect ECONNREFUSED http://10.0.0.5:8080');
+      }),
+    );
+    const err = await caller('u1')
+      .render({ params: { url: 'https://example.com' } })
+      .catch((e) => e);
+    expect(err.code).toBe('BAD_GATEWAY');
+    expect(err.message).not.toMatch(/10\.0\.0\.5|localhost|8080/);
+  });
 });

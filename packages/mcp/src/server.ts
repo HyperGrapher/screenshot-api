@@ -1,5 +1,6 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import { RenderOptionsObject } from '@repo/schema';
 import type { RenderOptions, ScreenshotClient } from '@repo/sdk-node';
 import { ScreenshotError } from '@repo/sdk-node';
 import { z } from 'zod';
@@ -11,34 +12,23 @@ export const MAX_WIDTH = 1280;
 export const MAX_INLINE_BYTES = 1_500_000;
 
 /** The slice of the SDK the tools use (lets tests pass a fake). */
-export type Renderer = Pick<ScreenshotClient, 'take' | 'takeJson'>;
+export type Renderer = Pick<ScreenshotClient, 'takeJson' | 'download'>;
 
+// Field schemas come from the shared contract, so limits cannot drift; the MCP tools only narrow the width.
+const shape = RenderOptionsObject.shape;
 const capture = {
-  viewport_width: z
-    .number()
-    .int()
-    .min(320)
+  viewport_width: shape.viewport_width
+    .unwrap()
     .max(MAX_WIDTH)
     .optional()
     .describe(`Viewport width in px (max ${MAX_WIDTH}).`),
-  viewport_height: z
-    .number()
-    .int()
-    .min(200)
-    .max(2160)
-    .optional()
-    .describe('Viewport height in px.'),
+  viewport_height: shape.viewport_height.optional().describe('Viewport height in px.'),
   full_page: z.boolean().optional().describe('Capture the whole scrollable page.'),
   dark_mode: z.boolean().optional(),
   block_ads: z.boolean().optional(),
   block_cookie_banners: z.boolean().optional(),
   block_chats: z.boolean().optional(),
-  delay: z
-    .number()
-    .min(0)
-    .max(30)
-    .optional()
-    .describe('Seconds to wait after load (animations, lazy content).'),
+  delay: shape.delay.optional().describe('Seconds to wait after load (animations, lazy content).'),
 };
 
 function failure(e: unknown): CallToolResult {
@@ -60,7 +50,7 @@ async function shoot(client: Renderer, options: RenderOptions): Promise<CallTool
       format: 'jpeg',
       viewport_width: Math.min(options.viewport_width ?? MAX_WIDTH, MAX_WIDTH),
     };
-    // Same options both times, so the second call is a cache hit: one render in total.
+    // One API call (and one rate-limit hit); the bytes come from the presigned URL.
     const link = await client.takeJson(opts);
     if (link.size > MAX_INLINE_BYTES) {
       return {
@@ -72,7 +62,7 @@ async function shoot(client: Renderer, options: RenderOptions): Promise<CallTool
         ],
       };
     }
-    const bytes = await client.take(opts);
+    const bytes = await client.download(link.url);
     return {
       content: [
         { type: 'image', data: bytes.toString('base64'), mimeType: 'image/jpeg' },
@@ -119,7 +109,7 @@ export function createServer(client: Renderer): McpServer {
     {
       title: 'Render HTML',
       description: 'Render an HTML string (no URL needed) and return it as an image.',
-      inputSchema: { html: z.string().min(1).max(2_000_000), ...capture },
+      inputSchema: { html: shape.html.unwrap(), ...capture },
     },
     (args) => shoot(client, args),
   );

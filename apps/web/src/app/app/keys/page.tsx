@@ -22,7 +22,6 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { QueryState } from '@/components/query-state';
-import { fmtDate } from '@/lib/format';
 import { useTRPC } from '@/lib/trpc';
 
 export default function KeysPage() {
@@ -120,7 +119,6 @@ export default function KeysPage() {
               <TableHead>Name</TableHead>
               <TableHead>Access key</TableHead>
               <TableHead>Secret</TableHead>
-              <TableHead>Last used</TableHead>
               <TableHead />
             </TableRow>
           </TableHeader>
@@ -142,7 +140,6 @@ export default function KeysPage() {
                 </TableCell>
                 <TableCell className="font-mono text-xs">{k.accessKey}</TableCell>
                 <TableCell className="font-mono text-xs">…{k.last4}</TableCell>
-                <TableCell>{fmtDate(k.lastUsedAt)}</TableCell>
                 <TableCell className="text-right">
                   {!k.revokedAt && (
                     <Button

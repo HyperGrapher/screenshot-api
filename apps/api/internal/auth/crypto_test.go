@@ -32,3 +32,11 @@ func TestDecryptMatchesTypeScript(t *testing.T) {
 		t.Fatal("garbage accepted")
 	}
 }
+
+func TestDecryptRejectsShortIVAndTag(t *testing.T) {
+	key := "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+	// 4-byte iv / 4-byte tag: must be an error, not a panic or an accepted truncated tag.
+	if _, err := Decrypt("v1:AAAAAA==:AAAAAA==:AAAA", key); err == nil {
+		t.Fatal("short iv/tag accepted")
+	}
+}

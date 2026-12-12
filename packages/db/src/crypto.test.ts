@@ -17,4 +17,14 @@ describe('crypto', () => {
     expect(() => decrypt(`${a.slice(0, -2)}AA`, key)).toThrow();
     expect(() => encrypt('x', 'c2hvcnQ=')).toThrow(/32 bytes/);
   });
+
+  it('rejects short tags and base64url keys', () => {
+    const [v, iv, tag, ct] = encrypt('x', key).split(':');
+    const short = Buffer.from(tag as string, 'base64')
+      .subarray(0, 4)
+      .toString('base64');
+    expect(() => decrypt([v, iv, short, ct].join(':'), key)).toThrow(/malformed/);
+    const urlKey = Buffer.alloc(32, 0xfb).toString('base64url'); // contains - and _
+    expect(() => encrypt('x', urlKey)).toThrow(/32 bytes/);
+  });
 });

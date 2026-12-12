@@ -19,11 +19,9 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
+    "@neon/config": "1.14.17",
+    "@neon/env": "2.1.20",
     "turbo": "2.11.14",
     "typescript": "6.0.3"
-  },
-  "dependencies": {
-    "@neon/config": "^1.14.17",
-    "@neon/env": "^2.1.20"
   }
 }

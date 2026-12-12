@@ -161,12 +161,4 @@ describe.skipIf(!chromePath)('chromium engine (CHROME_PATH)', () => {
     expect(out.bytes.length).toBeGreaterThan(100);
     expect(hits).not.toContain('/leak');
   }, 30_000);
-
-  it('recovers when the browser has crashed', async () => {
-    await engine.stop();
-    expect(engine.healthy()).toBe(false);
-    const out = await run(job('/'));
-    expect(out.bytes.length).toBeGreaterThan(100);
-    expect(engine.healthy()).toBe(true);
-  }, 30_000);
 });

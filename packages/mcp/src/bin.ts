@@ -13,8 +13,17 @@ const httpAt = process.argv.indexOf('--http');
 
 if (httpAt >= 0) {
   const port = Number(process.argv[httpAt + 1]) || Number(process.env.PORT) || 8090;
-  createHttpApp(baseUrl).listen(port, () => {
-    process.stderr.write(`screenshot-mcp: http://localhost:${port}/mcp -> ${baseUrl}\n`);
+  // Loopback unless HOST says otherwise; a loopback server also checks the Host header.
+  const host = process.env.HOST ?? '127.0.0.1';
+  const loopback = ['127.0.0.1', 'localhost', '::1'].includes(host);
+  const extra = (process.env.MCP_ALLOWED_HOSTS ?? '').split(',').filter(Boolean);
+  const allowedHosts = loopback
+    ? [`localhost:${port}`, `127.0.0.1:${port}`, `[::1]:${port}`, ...extra]
+    : extra.length > 0
+      ? extra
+      : undefined;
+  createHttpApp(baseUrl, { allowedHosts }).listen(port, host, () => {
+    process.stderr.write(`screenshot-mcp: http://${host}:${port}/mcp -> ${baseUrl}\n`);
   });
 } else {
   const accessKey = process.env.SCREENSHOT_ACCESS_KEY;

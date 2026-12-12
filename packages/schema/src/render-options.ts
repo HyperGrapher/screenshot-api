@@ -8,7 +8,8 @@ export const LIMITS = {
   maxOutputBytes: 25 * 1024 * 1024,
   maxJobSeconds: 60,
   maxCacheTtlSeconds: 30 * 24 * 3600,
-  maxInjectBytes: 100 * 1024,
+  /** Injected CSS/JS, in characters. */
+  maxInjectChars: 100 * 1024,
   /** html / markdown input, in characters (JSON Schema counts characters, not bytes). */
   maxInputChars: 2 * 1024 * 1024,
 } as const;
@@ -20,7 +21,7 @@ export const ResponseType = z.enum(['binary', 'json', 'redirect']);
 export type ResponseType = z.infer<typeof ResponseType>;
 
 const Selector = z.string().min(1).max(500);
-const Inject = z.string().max(LIMITS.maxInjectBytes);
+const Inject = z.string().max(LIMITS.maxInjectChars);
 
 export const Cookie = z
   .object({
@@ -40,7 +41,7 @@ export type Cookie = z.infer<typeof Cookie>;
 
 /**
  * Render options. Values are JSON-typed: numbers are numbers and flags are booleans. GET query
- * strings go through `coerceQuery` first. Cross-field rules are in `CROSS_FIELD_RULES`.
+ * strings are coerced by the Go API. Cross-field rules are in `CROSS_FIELD_RULES`.
  */
 /** http(s) URL with a plausible authority. Keep in step with the cases in testdata/option-cases.json. */
 const HTTP_URL = /^https?:\/\/(?:\[[0-9a-fA-F:.]+\]|[^\s/?#@[\]:]+)(?::\d{1,5})?(?:[/?#]\S*)?$/i;
@@ -233,59 +234,6 @@ export type RenderOptionsInput = z.input<typeof RenderOptionsObject>;
 
 /** Query parameters that belong to auth, not to the render options. */
 export const AUTH_PARAMS = ['access_key', 'signature', 'expires'] as const;
-
-type FieldKind = 'number' | 'boolean' | 'string' | 'array' | 'other';
-
-function kindOf(field: z.ZodType): FieldKind {
-  let def = (field as z.ZodType & { _zod: { def: { type: string; innerType?: z.ZodType } } })._zod
-    .def;
-  while (def.innerType) {
-    def = (def.innerType as typeof field & { _zod: { def: typeof def } })._zod.def;
-  }
-  switch (def.type) {
-    case 'number':
-    case 'boolean':
-    case 'string':
-    case 'array':
-      return def.type;
-    default:
-      return 'other'; // enums are strings on the wire; records are POST-only
-  }
-}
-
-const FIELD_KINDS = new Map<string, FieldKind>(
-  Object.entries(RenderOptionsObject.shape).map(([k, v]) => [k, kindOf(v as z.ZodType)]),
-);
-
-/**
- * Turn a flat query map into JSON-typed options input. Auth params are dropped; unknown keys pass
- * through so `.strict()` can reject them. Values that do not parse stay strings so validation
- * reports them. Array options take repeated keys (`hide_selectors=a&hide_selectors=b`);
- * objects (`headers`, `cookies`) are only accepted in POST bodies.
- */
-export function coerceQuery(
-  query: Record<string, string | readonly string[]>,
-): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const [key, raw] of Object.entries(query)) {
-    if ((AUTH_PARAMS as readonly string[]).includes(key)) continue;
-    const kind = FIELD_KINDS.get(key);
-    const values = typeof raw === 'string' ? [raw] : [...raw];
-    if (kind === 'array') {
-      out[key] = values;
-      continue;
-    }
-    const value = values[0] ?? '';
-    if (values.length > 1)
-      out[key] = values; // duplicate scalar: fails validation
-    else if (kind === 'boolean' && (value === 'true' || value === 'false'))
-      out[key] = value === 'true';
-    else if (kind === 'number' && value.trim() !== '' && Number.isFinite(Number(value))) {
-      out[key] = Number(value);
-    } else out[key] = value;
-  }
-  return out;
-}
 
 /** What the API assumes for an option that is left out, taken from the Zod defaults. */
 export const OPTION_DEFAULTS: Readonly<Record<string, unknown>> = RenderOptionsObject.parse({});

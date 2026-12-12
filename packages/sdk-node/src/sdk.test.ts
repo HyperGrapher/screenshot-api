@@ -25,6 +25,17 @@ describe('signing vectors (shared with Go and Python)', () => {
   }
 });
 
+describe('webhook vectors (shared with Go and Python)', () => {
+  for (const v of vectors.webhook_vectors) {
+    it(v.name, () => {
+      expect(verifyWebhook(v.body, v.header, vectors.webhook_secret, { now: v.t })).toBe(true);
+      expect(verifyWebhook(`${v.body} `, v.header, vectors.webhook_secret, { now: v.t })).toBe(
+        false,
+      );
+    });
+  }
+});
+
 describe('verifyWebhook', () => {
   const body = '{"job_id":"j1","status":"succeeded"}';
   const header = (t: number, secret = 'whsec', b = body) =>
@@ -110,8 +121,21 @@ describe('client', () => {
     expect(last?.key).toBe('ak');
     expect(JSON.parse(last?.body ?? '{}')).toEqual({
       url: 'https://example.com',
+      async: false,
       response_type: 'binary',
     });
+  });
+  it('take and takeJson stay synchronous even if async or webhook_url sneak in', async () => {
+    const sneaky = { url: 'https://example.com', async: true, webhook_url: 'https://h.test/x' };
+    await client().takeJson(sneaky as never);
+    expect(JSON.parse(seen.at(-1)?.body ?? '{}')).toEqual({
+      url: 'https://example.com',
+      async: false,
+      response_type: 'json',
+    });
+    await client().take(sneaky as never);
+    expect(JSON.parse(seen.at(-1)?.body ?? '{}')).toMatchObject({ async: false });
+    expect(JSON.parse(seen.at(-1)?.body ?? '{}')).not.toHaveProperty('webhook_url');
   });
   it('takeJson, takeAsync and getJob', async () => {
     expect((await client().takeJson({ url: 'https://example.com' })).url).toBe('https://r2/x');

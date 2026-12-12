@@ -17,7 +17,7 @@ The guard route owns every http(s) request:
 1. Guard the URL, then apply the Ghostery verdict (`blocker.match`, same logic as its own handler).
 2. Fetch with `route.fetch({ maxRedirects: 0 })`, check each `Location` with the guard, and loop up to
    10 hops. Subresources and sub-frames get the final response via `route.fulfill`.
-3. The main document is aborted at an allowed redirect; `gotoFollowingRedirects` navigates to the
+3. (Superseded by the egress proxy, ADR 0008, for traffic that bypasses `route()`.) The main document is aborted at an allowed redirect; `gotoFollowingRedirects` navigates to the
    checked target so the document URL stays correct. More than 10 hops is `navigation_failed`.
 
 `testdata/ssrf-cases.json` holds the shared URL/DNS cases (58 today). Browser tests cover

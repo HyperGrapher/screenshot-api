@@ -2,9 +2,9 @@ import 'server-only';
 import { randomBytes } from 'node:crypto';
 import { apiKeys, encrypt } from '@repo/db';
 import { TRPCError } from '@trpc/server';
-import { and, desc, eq, isNull } from 'drizzle-orm';
+import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { env } from '../env';
+import { env, limits } from '../env';
 import { protectedProcedure, router } from '../trpc';
 
 const id = z.object({ id: z.string().uuid() });
@@ -30,6 +30,16 @@ export const keysRouter = router({
   create: protectedProcedure
     .input(z.object({ name: z.string().trim().min(1).max(60) }))
     .mutation(async ({ ctx, input }) => {
+      const [{ n } = { n: 0 }] = await ctx.db
+        .select({ n: sql<number>`count(*)::int` })
+        .from(apiKeys)
+        .where(and(eq(apiKeys.userId, ctx.userId), isNull(apiKeys.revokedAt)));
+      if (n >= limits.keys) {
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message: `You can have up to ${limits.keys} active keys. Revoke one first.`,
+        });
+      }
       const accessKey = `ak_${randomBytes(12).toString('hex')}`;
       const secretKey = `sk_${randomBytes(24).toString('base64url')}`;
       const [row] = await ctx.db

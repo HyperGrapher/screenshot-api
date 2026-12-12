@@ -5,18 +5,14 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/async"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/telemetry"
-	"log/slog"
 	"net/http"
-	"strconv"
 	"sync"
 	"time"
 
 	"golang.org/x/sync/singleflight"
 
-	"github.com/hypergrapher/screenshot-api/apps/api/internal/apierr"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/auth"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/jobs"
 	"github.com/hypergrapher/screenshot-api/apps/api/internal/limits"
@@ -109,36 +105,4 @@ func newRequestID() string {
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
 	return "req_" + hex.EncodeToString(b)
-}
-
-func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
-}
-
-func writeError(w http.ResponseWriter, requestID, code, message string, details any) {
-	writeErrorAfter(w, requestID, code, message, details, 5*time.Second)
-}
-
-// writeErrorAfter is writeError with an explicit Retry-After for codes that carry one.
-func writeErrorAfter(w http.ResponseWriter, requestID, code, message string, details any, retry time.Duration) {
-	if !apierr.Known(code) {
-		slog.Error("unknown error code", "code", code, "request_id", requestID)
-		code = "internal_error"
-	}
-	w.Header().Set("X-Request-Id", requestID)
-	if rc, ok := w.(*recorder); ok {
-		rc.code = code
-	}
-	if apierr.RetryAfter(code) {
-		secs := int64((retry + time.Second - 1) / time.Second)
-		if secs < 1 {
-			secs = 1
-		}
-		w.Header().Set("Retry-After", strconv.FormatInt(secs, 10))
-	}
-	writeJSON(w, apierr.Status(code), apierr.Body{Error: apierr.Inner{
-		Code: code, Message: message, Details: details, RequestID: requestID,
-	}})
 }

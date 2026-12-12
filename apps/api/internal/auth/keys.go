@@ -49,14 +49,15 @@ const (
 	loadTimeout     = 5 * time.Second
 )
 
-// ValidAccessKey reports whether s has the shape the dashboard generates (`ak_` + hex, see
-// apps/web/src/server/routers/keys.ts); anything else is rejected without a lookup. The check is
-// deliberately a little looser than the generator so seeded keys such as ak_demo still pass.
+// ValidAccessKey reports whether s is plausibly an access key: 1 to maxKeyLen characters from
+// [A-Za-z0-9_-]. Dashboard keys look like `ak_<hex>`, but seeded keys are free-form
+// (demo_live_ab12cd34, demo_access_key), so only the character set and length are checked. Anything
+// else is rejected without a database lookup.
 func ValidAccessKey(s string) bool {
-	if len(s) < 4 || len(s) > maxKeyLen || s[:3] != "ak_" {
+	if len(s) == 0 || len(s) > maxKeyLen {
 		return false
 	}
-	for i := 3; i < len(s); i++ {
+	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
 			return false

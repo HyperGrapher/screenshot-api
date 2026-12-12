@@ -5,6 +5,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@repo/ui/components/ca
 import { useQuery } from '@tanstack/react-query';
 import { QueryState } from '@/components/query-state';
 import { fmtDate } from '@/lib/format';
+import { jobsRefetchInterval } from '@/lib/jobs';
 import { useTRPC } from '@/lib/trpc';
 
 const tone = (s: string) =>
@@ -12,7 +13,10 @@ const tone = (s: string) =>
 
 export default function JobsPage() {
   const trpc = useTRPC();
-  const query = useQuery({ ...trpc.jobs.list.queryOptions(), refetchInterval: 5_000 });
+  const query = useQuery({
+    ...trpc.jobs.list.queryOptions(),
+    refetchInterval: (q) => jobsRefetchInterval(q.state.data),
+  });
   const data = query.data;
   return (
     <div className="grid gap-4">

@@ -1,6 +1,27 @@
 {
-  "description": "HMAC-SHA256(secret_key, canonical_query), hex. Shared by the Go, Node and Python suites. Regenerate with testdata/gen-signing-vectors.mjs.",
+  "description": "HMAC-SHA256(secret_key, canonical_query), hex; webhook_vectors cover the X-Signature header. Shared by the Go, Node and Python suites. Regenerate with testdata/gen-signing-vectors.mjs.",
   "secret_key": "demo_secret_key",
+  "webhook_secret": "whsec_test_secret",
+  "webhook_vectors": [
+    {
+      "name": "basic",
+      "t": 1700000000,
+      "body": "{\"job_id\":\"j1\",\"status\":\"succeeded\"}",
+      "header": "t=1700000000,v1=1d97349a34bf2b34d2558aa10648e88c1ce5dfcf9023a2793ef2e6869f1bdf7c"
+    },
+    {
+      "name": "unicode body",
+      "t": 1700000123,
+      "body": "{\"error\":{\"message\":\"ü ✓ 日本\"}}",
+      "header": "t=1700000123,v1=fbb862079427d57a2a7c15b087e769c6055df576bd6fc1d5d59ba07621f2fdc4"
+    },
+    {
+      "name": "empty object",
+      "t": 1893456000,
+      "body": "{}",
+      "header": "t=1893456000,v1=3541d52824614dea33eb4df90829868c869d3f0a5ac19049032916d32eed209d"
+    }
+  ],
   "vectors": [
     {
       "name": "basic",
